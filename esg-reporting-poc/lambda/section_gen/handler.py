@@ -639,7 +639,7 @@ def _query_knowledge_base(
     max_tokens: int,
     skip_framework_filter: bool = False,
 ) -> tuple[str, dict[str, Any]]:
-    """Query Bedrock Knowledge Base with HYBRID search and metadata filtering.
+    """Query Bedrock Knowledge Base with SEMANTIC search and metadata filtering.
 
     Hybrid strategy:
     1. Check RAG_QUERIES_BY_FRAMEWORK for framework-specific query (aggressive)
@@ -672,7 +672,7 @@ def _query_knowledge_base(
     retrieval_config = {
         "vectorSearchConfiguration": {
             "numberOfResults": 5,
-            "overrideSearchType": "HYBRID",
+            "overrideSearchType": "SEMANTIC",  # S3 Vectors supports SEMANTIC only
         }
     }
     if not skip_framework_filter:
@@ -703,7 +703,7 @@ def _query_knowledge_base(
             retrievalConfiguration={
                 "vectorSearchConfiguration": {
                     "numberOfResults": 5,
-                    "overrideSearchType": "HYBRID",
+                    "overrideSearchType": "SEMANTIC",  # S3 Vectors supports SEMANTIC only
                 }
             }
         )
@@ -785,7 +785,7 @@ def _query_knowledge_base_benchmark(
         retrievalConfiguration={
             "vectorSearchConfiguration": {
                 "numberOfResults": 5,
-                "overrideSearchType": "HYBRID",
+                "overrideSearchType": "SEMANTIC",  # S3 Vectors supports SEMANTIC only
                 "filter": {
                     "equals": {"key": "framework", "value": "BENCHMARK"}
                 }

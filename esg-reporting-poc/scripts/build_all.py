@@ -5,7 +5,7 @@
 
 Creates under build/:
     lambda-stage/<fn>/      pipeline Lambda code, with the shared modules flat next to handler.py
-    docxlayer/python/       python-docx for Lambda (Linux x86_64, Python 3.12)
+    docxlayer/python/       python-docx, python-pptx, matplotlib for Lambda (Linux x86_64, Python 3.12)
     layer/python/           recent boto3 (the platform Lambda needs the bedrock-agentcore client)
     pglayer/python/         pg8000 for the Lambdas inside the VPC
     agent.zip               AgentCore Runtime code package (Linux arm64)
@@ -25,6 +25,16 @@ def pip(target: Path, *args: str) -> None:
     shutil.rmtree(target, ignore_errors=True)
     target.mkdir(parents=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--upgrade", "--target", str(target), *args], check=True)
+
+
+def prune_layer(root: Path) -> None:
+    """Drop bundled test suites and bytecode caches so the docx layer stays well under the 250 MB Lambda limit."""
+    for d in sorted(root.rglob("*"), reverse=True):
+        if not d.is_dir():
+            continue
+        top = d.relative_to(root).parts[0]
+        if d.name == "__pycache__" or (d.name == "tests" and top in ("numpy", "matplotlib", "fontTools")):
+            shutil.rmtree(d, ignore_errors=True)
 
 
 def stage_lambdas() -> None:
@@ -52,8 +62,9 @@ def main() -> None:
     stage_lambdas()
     stage_gluelib()
     pip(BUILD / "docxlayer" / "python", "--platform", "manylinux2014_x86_64", "--implementation", "cp", "--python-version", "3.12",
-        "--only-binary=:all:", "python-docx>=1.1.0")
-    print("docx layer ready")
+        "--only-binary=:all:", "python-docx>=1.1.0", "python-pptx>=1.0", "matplotlib>=3.8", "python-dateutil<3")
+    prune_layer(BUILD / "docxlayer" / "python")
+    print("docx layer ready (python-docx, python-pptx, matplotlib)")
     pip(BUILD / "layer" / "python", "boto3>=1.40")
     print("boto3 layer ready")
     pip(BUILD / "pglayer" / "python", "pg8000>=1.31", "python-dateutil<3")

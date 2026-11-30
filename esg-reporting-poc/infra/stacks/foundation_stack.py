@@ -87,7 +87,7 @@ class EsgFoundationStack(Stack):
         kb_bucket_arn = kb_docs.bucket_arn
         lambda_role = iam.Role(self, "LambdaRole", role_name="ESGLambdaRole", assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
                                managed_policies=[iam.ManagedPolicy.from_aws_managed_policy_name("service-role/AWSLambdaBasicExecutionRole")])
-        lambda_role.add_to_policy(iam.PolicyStatement(actions=["s3:GetObject", "s3:PutObject", "s3:ListBucket", "s3:GetBucketLocation", "s3:AbortMultipartUpload"], resources=b_arns))
+        lambda_role.add_to_policy(iam.PolicyStatement(actions=["s3:GetObject", "s3:PutObject", "s3:PutObjectTagging", "s3:ListBucket", "s3:GetBucketLocation", "s3:AbortMultipartUpload"], resources=b_arns))
         lambda_role.add_to_policy(iam.PolicyStatement(actions=["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:StopQueryExecution", "athena:GetWorkGroup"],
                                                       resources=[f"arn:aws:athena:{region}:{acct}:workgroup/esg-reporting-workgroup"]))
         lambda_role.add_to_policy(iam.PolicyStatement(actions=["glue:GetTable", "glue:GetTables", "glue:GetDatabase", "glue:GetDatabases", "glue:GetPartitions"],
