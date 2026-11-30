@@ -37,8 +37,14 @@ ADJUST = os.environ.get("ADJUST_SECRET_ARN", "")  # writer of esg.data_adjustmen
 # truncate or drop corrections that users made and approved.
 
 
+def statements(sql: str) -> list[str]:
+    """SQL statements of schema.sql. Comment lines are removed first, so a ';' inside a comment cannot split a statement."""
+    body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    return [s.strip() for s in body.split(";") if s.strip()]
+
+
 def _init(conn: Any) -> dict[str, Any]:
-    for stmt in [s.strip() for s in Path(__file__).with_name("schema.sql").read_text().split(";") if s.strip()]:
+    for stmt in statements(Path(__file__).with_name("schema.sql").read_text()):
         conn.run(stmt)
     reader = rds_conn._secret(READER)
     role = pg.identifier(reader["username"])

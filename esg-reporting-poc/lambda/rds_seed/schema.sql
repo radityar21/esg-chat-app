@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS esg.esg_metric (
     PRIMARY KEY (reporting_year, entity_id, metric, dimension))
 ;
 
--- Approved corrections made in the app (Data Hub, maker-checker). The source tables are never changed; the ledger views
+-- Approved corrections made in the app (Data Hub, maker-checker). The source tables are never changed, the ledger views
 -- apply these rows on top of them. Written only by the esg-data-adjust Lambda (role esg_adjust: INSERT/UPDATE here only).
 CREATE TABLE IF NOT EXISTS esg.data_adjustment (
     adjustment_id TEXT NOT NULL, request_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, alert_id TEXT,
