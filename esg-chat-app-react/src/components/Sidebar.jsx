@@ -1,4 +1,4 @@
-import { LayoutGrid, ShieldCheck, FileStack, Layers, Cpu, Flame, MessageSquare, FileText, BookOpen, Leaf, SlidersHorizontal, Database, Calculator, BarChart3 } from 'lucide-react'
+import { LayoutGrid, ShieldCheck, FileStack, Layers, Cpu, Flame, MessageSquare, FileText, BookOpen, Leaf, SlidersHorizontal, Database, Calculator, BarChart3, UserCog } from 'lucide-react'
 import { BANK } from '../data/bank'
 import { platformEnabled } from '../lib/platform'
 import { authEnabled, currentUser, logout } from '../lib/auth'
@@ -23,6 +23,7 @@ export const NAV = [
     { id: 'builder', icon: SlidersHorizontal, label: 'Report Builder' },
     { id: 'reports', icon: FileText, label: 'Report Runs' },
     { id: 'reference', icon: BookOpen, label: 'Reference' },
+    { id: 'users', icon: UserCog, label: 'User Management', adminOnly: true },
   ] },
 ]
 
@@ -45,7 +46,7 @@ export default function Sidebar({ active, onNavigate }) {
           <div key={g.group}>
             <div className="eyebrow px-3 mb-2">{g.group}</div>
             <div className="space-y-0.5">
-              {g.items.map((it) => {
+              {g.items.filter((it) => !it.adminOnly || (authEnabled && user?.isAdmin)).map((it) => {
                 const on = active === it.id
                 return (
                   <button key={it.id} onClick={() => onNavigate(it.id)}
@@ -65,7 +66,7 @@ export default function Sidebar({ active, onNavigate }) {
         <div className="flex items-center gap-2 mb-1.5"><span className="w-2 h-2 rounded-full bg-esg-green animate-pulse" /><span className="text-[11px] text-white/60">{platformEnabled ? 'Platform connected' : 'Demo mode'}</span></div>
         {user && (
           <div className="flex items-center gap-2 mb-2 pb-2 border-b border-white/[0.06]">
-            <div className="min-w-0 flex-1"><div className="text-[11px] text-white/70 truncate" title={user.email}>{user.email}</div><div className="text-[10px] text-white/35">{user.isAdmin ? 'Administrator' : 'Viewer'}</div></div>
+            <div className="min-w-0 flex-1"><div className="text-[11px] text-white/70 truncate" title={user.email}>{user.email}</div><div className="text-[10px] text-white/35">{user.roleLabel}</div></div>
             <button onClick={logout} title="Sign out" className="p-1.5 rounded-lg text-white/50 hover:text-white hover:bg-white/10"><LogOut size={14} /></button>
           </div>
         )}

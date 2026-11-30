@@ -16,7 +16,9 @@ HTTP routes (API Gateway HTTP API, payload v2, Cognito JWT authorizer on every r
     GET  /data/overview?year=&approach=&ef_set=        GET  /data/ledger?year=&approach=control|equity&ef_set=&entity=
     GET  /data/facilities?year=&entity=                GET  /data/facility?year=&facility_id=&ef_set=
     GET  /data/metrics?year=   GET  /data/alerts?year=   GET  /data/factors?year=
-Roles come from the ``cognito:groups`` claim: ``admin`` and ``viewer``. A user in neither group is rejected.
+    GET  /admin/users [admin]  POST /admin/users/{invite|role|enabled|delete|reset-password} [admin; rules in users.py]
+Roles come from the ``cognito:groups`` claim: ``master-administrator`` (every admin right plus user deletion, password
+resets and the master role), ``admin`` and ``viewer``. A user in none of them is rejected.
 Direct invocations are protected by IAM only.
 """
 
@@ -27,7 +29,7 @@ import json
 import logging
 from typing import Any, Callable
 
-from platform_api import agent_api, common, compliance, conversations, datahub, ghg, governance, portfolio, progress, report_builder, reports
+from platform_api import agent_api, common, compliance, conversations, datahub, ghg, users, governance, portfolio, progress, report_builder, reports
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -105,12 +107,15 @@ def _http(event: dict[str, Any]) -> dict[str, Any]:
     if path == "/health":
         return common.response(200, {"ok": True})
     claims = _claims(event)
-    roles = _roles(claims) & {"admin", "viewer"}
+    roles = _roles(claims) & set(users.ROLES)
     if not claims.get("sub"):
         return common.response(401, {"error": "authentication required"})
     if not roles:
         return common.response(403, {"error": "your account has no role; ask an administrator to add you to the viewer or admin group"})
-    user, is_admin = str(claims["sub"]), "admin" in roles
+    user = str(claims["sub"])
+    role = users.role_of(roles)
+    is_admin = role in (users.MASTER, users.ADMIN)
+    actor = {"username": str(claims.get("username") or claims.get("cognito:username") or user), "email": str(claims.get("email") or "")}
     try:
         params: dict[str, Any] = dict(event.get("queryStringParameters") or {})
         if event.get("body"):
@@ -122,6 +127,22 @@ def _http(event: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("body must be a JSON object")
             params.update(parsed)
         params = {k: v for k, v in params.items() if not str(k).startswith("_")}  # never trust client-supplied internal fields
+        if path == "/admin/users" or path.startswith("/admin/users/"):
+            if not is_admin:
+                return common.response(403, {"error": "administrator role required"})
+            if method == "GET" and path == "/admin/users":
+                fn = lambda _p, a, r: users.list_users(a, r)  # noqa: E731
+            else:
+                fn = users.ACTIONS.get(path.rsplit("/", 1)[1]) if method == "POST" else None
+            if not fn:
+                return common.response(404, {"error": f"no route for {method} {path}"})
+            try:
+                return common.response(200, fn(params, actor, role))
+            except Exception as exc:  # noqa: BLE001 - Cognito errors (botocore ClientError) are shown to the administrator
+                err = getattr(exc, "response", {}).get("Error") if hasattr(exc, "response") else None
+                if not err:
+                    raise
+                return common.response(400, {"error": f"Cognito: {err.get('Message') or err.get('Code')}"})
         dyn = _dynamic(method, path, params, user, is_admin)
         if dyn is not None:
             return dyn
@@ -141,6 +162,8 @@ def _http(event: dict[str, Any]) -> dict[str, Any]:
         if action in ("agent_chat", "report_generate"):
             params["_user"] = user
         return common.response(200, ACTIONS[action](params))
+    except users.Forbidden as exc:
+        return common.response(403, {"error": str(exc)})
     except (ValueError, KeyError) as exc:
         return common.response(400, {"error": str(exc)})
     except common.AthenaError as exc:

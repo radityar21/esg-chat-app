@@ -79,7 +79,11 @@ export function currentUser() {
   if (!t) return null
   const c = decode(t.id)
   const groups = c['cognito:groups'] || []
-  return { email: c.email || c['cognito:username'] || 'user', groups, isAdmin: groups.includes('admin') }
+  const isMaster = groups.includes('master-administrator')
+  const isAdmin = isMaster || groups.includes('admin') // masters have every administrator right
+  const role = isMaster ? 'master-administrator' : isAdmin ? 'admin' : groups.includes('viewer') ? 'viewer' : null
+  const roleLabel = { 'master-administrator': 'Master administrator', admin: 'Administrator', viewer: 'Viewer' }[role] || 'No role'
+  return { email: c.email || c['cognito:username'] || 'user', username: c['cognito:username'] || c.sub, groups, isAdmin, isMaster, role, roleLabel }
 }
 
 function signOutLocal() { sessionStorage.removeItem(K.tokens) }

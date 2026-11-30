@@ -20,7 +20,10 @@ to source data. The platform turns that into four capabilities, all on one datas
 | + | **GHG inventory** | Inventory in the GHG Protocol Scope 3 template structure (Parts 1-6) | Glue, Step Functions, Athena |
 | + | **AI assistant** | Natural-language requests: "sync the 2024 data", "generate an IFRS S2 report", "why did this section fail?" | AgentCore Runtime |
 
-Users sign in with Amazon Cognito. Roles: `admin` (can run regulatory scans and attest checklist items) and `viewer`.
+Users sign in with Amazon Cognito. Roles: `master-administrator` (every admin right plus deleting users, resetting passwords and granting the master
+role), `admin` (scans, attestations, Report Builder templates, inviting users and disabling admins and viewers) and
+`viewer`. Administrators manage users in the app (User Management page, `lambda/platform_api/users.py`); the rules are
+enforced by the API, the last active master cannot be removed, and every change is written to a short audit log.
 
 ---
 
@@ -66,7 +69,7 @@ what to run, watches it, repairs what failed validation, triages data problems a
 | Layer | Components | Notes |
 |---|---|---|
 | Presentation | React 18 + Vite + Tailwind + Recharts on Amplify Hosting | Live mode reads the API; demo mode uses bundled data |
-| Identity | Cognito user pool, hosted UI, authorization code + PKCE | Admin-created users only, groups `admin` / `viewer`, optional TOTP MFA |
+| Identity | Cognito user pool, hosted UI, authorization code + PKCE | Admin-created users only, groups `master-administrator` / `admin` / `viewer`, optional TOTP MFA |
 | API | API Gateway HTTP API, JWT authorizer, one Lambda router (`esg-platform-api`) | 30 req/s, burst 60; long operations are asynchronous |
 | Agent | Bedrock AgentCore Runtime (Python 3.12, arm64, zip package), Strands Agents SDK | 15 tools; deterministic planner and supervisor around the LLM |
 | Orchestration | Step Functions: `ESGReportGenerationStateMachine`, `ESGGhgInventoryStateMachine`, `ESGDataSyncStateMachine` | EventBridge hands finished report runs to the agent |
@@ -110,7 +113,7 @@ sequenceDiagram
     W->>G: GET /portfolio (Bearer access token)
     G->>G: verify signature, issuer, client id
     G->>L: request + claims (sub, groups)
-    L->>L: role check (admin / viewer)
+    L->>L: role check (master / admin / viewer)
     L-->>W: JSON
 ```
 Tokens live in `sessionStorage` (closing the tab signs out) and refresh silently. No client secret exists in the browser.

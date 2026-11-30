@@ -257,8 +257,23 @@ Expected: runtime `READY`, health `ok`, `Unauthorized` without a token, and a JS
 
 ## 8. Users
 
-Nobody can self-register. Create each user and put them in a group: `admin` (everything, including scans and
-attestations) or `viewer` (read, chat, scenarios). A user without a group can sign in but every API call returns 403.
+Nobody can self-register. Groups: `master-administrator` (every admin right plus deleting users, resetting passwords
+and granting the master role), `admin` (scans, attestations, templates, inviting users, disabling admins and viewers)
+and `viewer` (read, chat, scenarios). A user without a group can sign in but every API call returns 403.
+
+After the first master exists, manage users in the app: **User Management** (visible to admins and masters). The CLI
+below is for the first user, or when nobody can sign in. The in-app rules (for example "the last active master cannot be
+deleted") do not apply to the CLI or the Cognito console.
+
+First master (once):
+```powershell
+$email = "name@company.com"
+aws cognito-idp admin-add-user-to-group --user-pool-id $POOL --username $email --group-name master-administrator
+aws cognito-idp admin-remove-user-from-group --user-pool-id $POOL --username $email --group-name admin
+```
+Sign out and in again for the new role to show.
+
+Creating a user from the CLI:
 ```powershell
 $email = "name@company.com"
 aws cognito-idp admin-create-user --user-pool-id $POOL --username $email --user-attributes Name=email,Value=$email Name=email_verified,Value=true --desired-delivery-mediums EMAIL

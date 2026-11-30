@@ -82,6 +82,8 @@ class EsgPlatformStack(Stack):
             account_recovery=cognito.AccountRecovery.EMAIL_ONLY, removal_policy=RemovalPolicy.RETAIN_ON_UPDATE_OR_DELETE, deletion_protection=False)
         for g, d in (("admin", "Can run scans, attest compliance items and see everything"), ("viewer", "Read-only access plus chat and scenarios")):
             cognito.CfnUserPoolGroup(self, f"Group{g.title()}", user_pool_id=pool.user_pool_id, group_name=g, description=d)
+        cognito.CfnUserPoolGroup(self, "GroupMasterAdministrator", user_pool_id=pool.user_pool_id, group_name="master-administrator", precedence=0,
+                                 description="Every administrator right plus deleting users, resetting passwords and granting the master role")
         pool_domain = pool.add_domain("Domain", cognito_domain=cognito.CognitoDomainOptions(domain_prefix=f"esg-intel-{acct}"))
         web_client = pool.add_client(
             "WebClient", user_pool_client_name="esg-web", generate_secret=False, prevent_user_existence_errors=True, auth_flows=cognito.AuthFlow(),
@@ -125,7 +127,7 @@ class EsgPlatformStack(Stack):
         env = {
             "OUTPUT_BUCKET": output_bucket, "BANK_ID": "GENERIC_FI_001", "COMPANY_NAME": company_name, "BASE_YEAR": "2023", "AWS_ACCOUNT_ID": acct,
             "USAGE_TABLE": usage.table_name, "MODEL_ROUTING_PROFILE": routing_profile, "ALLOWED_ORIGIN": origins[0],
-            "ATHENA_WORKGROUP": "esg-reporting-workgroup", "CHAT_JOBS_TABLE": jobs.table_name, "CONVERSATIONS_TABLE": convs.table_name, "CONVERSATION_TTL_DAYS": "14", "USAGE_TTL_DAYS": "14", "JOB_TTL_DAYS": "14",
+            "ATHENA_WORKGROUP": "esg-reporting-workgroup", "CHAT_JOBS_TABLE": jobs.table_name, "CONVERSATIONS_TABLE": convs.table_name, "USER_POOL_ID": pool.user_pool_id, "CONVERSATION_TTL_DAYS": "14", "USAGE_TTL_DAYS": "14", "JOB_TTL_DAYS": "14",
             "PII_TOKEN_SECRET_ARN": pii_secret.secret_name, "PII_REQUIRE_SECRET": "1",
             "PII_GUARDRAIL_ID": guardrail.attr_guardrail_id, "PII_GUARDRAIL_VERSION": guardrail_version.attr_version,
         }
@@ -142,6 +144,11 @@ class EsgPlatformStack(Stack):
         platform_fn.add_to_role_policy(iam.PolicyStatement(actions=["s3:PutObject"],  # Report Builder: template versions and publishing
                                                            resources=[f"{kb_bucket_arn}/prompts/templates/*", f"{kb_bucket_arn}/template-versions/*"]))
         pii_secret.grant_read(platform_fn)
+        platform_fn.add_to_role_policy(iam.PolicyStatement(  # in-app user management (lambda/platform_api/users.py checks the caller's role)
+            actions=["cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup", "cognito-idp:AdminCreateUser", "cognito-idp:AdminAddUserToGroup",
+                     "cognito-idp:AdminRemoveUserFromGroup", "cognito-idp:AdminDisableUser", "cognito-idp:AdminEnableUser", "cognito-idp:AdminDeleteUser",
+                     "cognito-idp:AdminResetUserPassword", "cognito-idp:AdminUserGlobalSignOut"],
+            resources=[pool.user_pool_arn]))
         platform_fn.add_to_role_policy(iam.PolicyStatement(actions=["lambda:InvokeFunction"], resources=[platform_fn_arn]))  # asynchronous self-invocation (chat turns, scans)
         platform_fn.add_to_role_policy(iam.PolicyStatement(actions=["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:StopQueryExecution"],
                                                            resources=[f"arn:aws:athena:{region}:{acct}:workgroup/esg-reporting-workgroup"]))

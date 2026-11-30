@@ -14,9 +14,10 @@ import ReportBuilder from './pages/ReportBuilder'
 import DataHub from './pages/DataHub'
 import GhgAccounting from './pages/GhgAccounting'
 import EsgMetrics from './pages/EsgMetrics'
+import UserManagement from './pages/UserManagement'
 import AuthGate from './components/AuthGate'
 
-const ORDER = NAV.flatMap((g) => g.items.map((i) => i.id))
+const ORDER = NAV.flatMap((g) => g.items.filter((i) => !i.adminOnly).map((i) => i.id))
 
 function AppContent() {
   const [page, setPageRaw] = useState('home')
@@ -48,6 +49,7 @@ function AppContent() {
     builder: <ReportBuilder />,
     reports: <Reports />,
     reference: <Reference />,
+    users: <UserManagement />,
   }
 
   return (
