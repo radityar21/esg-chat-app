@@ -59,6 +59,19 @@ def test_triage_kinds():
     assert t["kind"] == "unknown" and not t["transient"]
 
 
+def test_missing_table_is_a_schema_problem_even_when_the_job_config_says_timeout():
+    import json
+
+    cause = json.dumps({"JobName": "esg-extract-rds", "Timeout": 30, "JobRunState": "FAILED", "Arguments": {"--TABLE": "data_adjustment"},
+                        "ErrorMessage": 'An error occurred while calling o104.getDynamicFrame. ERROR: relation "esg.data_adjustment" does not exist'})
+    t = D.triage("States.TaskFailed", cause, None)
+    assert t["kind"] == "schema" and t["transient"] is False and "init" in t["suggestion"]
+    assert "Timeout" not in t["explanation"]
+    ok = json.dumps({"Timeout": 30, "ErrorMessage": "Connection timed out"})
+    assert D.triage("States.TaskFailed", ok, None)["transient"] is True  # a real timeout is still temporary
+    assert D.triage("States.TaskFailed", json.dumps({"Timeout": 30, "ErrorMessage": "weird"}), None)["transient"] is False
+
+
 def test_contract_triage_uses_the_report_and_gives_a_concrete_suggestion():
     rep = report(0, [{"level": "blocking", "rule": "MISSING_COLUMN", "detail": "Column 'fte_total' is not present in the source table."}])
     t = D.triage("E", "irrelevant", rep)

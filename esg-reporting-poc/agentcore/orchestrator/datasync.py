@@ -18,6 +18,8 @@ from typing import Any
 TRANSIENT_HINTS = ("timed out", "timeout", "connection refused", "could not connect", "connection reset", "communications link failure",
                    "throttl", "too many connections", "service unavailable", "unable to execute http request", "internal error",
                    "concurrent runs exceeded", "concurrentrunsexceeded")  # Glue job busy: another sync (or the other year) was still running
+# the source table or column is missing: someone must create it (for the app's own tables: the seed "init" action)
+SCHEMA_HINTS = ("does not exist", "undefinedtable", "undefinedcolumn", "no such table")
 ACCESS_HINTS = ("access denied", "accessdenied", "permission denied", "authentication failed", "password authentication", "not authorized")
 
 SUGGESTIONS = {
@@ -29,8 +31,23 @@ SUGGESTIONS = {
 }
 
 
+def _message(cause: str | None) -> str:
+    """The error text only. A Step Functions cause for a Glue task is the job run as JSON (with fields such as
+    "Timeout": 30), so hints must be matched against its ErrorMessage, never against the configuration."""
+    raw = str(cause or "")
+    try:
+        import json
+
+        doc = json.loads(raw)
+    except (ValueError, TypeError):
+        return raw
+    if isinstance(doc, dict):
+        return str(doc.get("ErrorMessage") or doc.get("errorMessage") or doc.get("Cause") or "")
+    return raw
+
+
 def triage(error: str | None, cause: str | None, report: dict[str, Any] | None) -> dict[str, Any]:
-    text = f"{error or ''} {cause or ''}".lower()
+    text = f"{error or ''} {_message(cause)}".lower()
     blocking = [v for v in (report or {}).get("violations", []) if v.get("level") == "blocking"]
     if "data_contract_failed" in text or blocking:
         detail = " ".join(v["detail"] for v in blocking[:3]) or "The data contract was violated."
@@ -41,13 +58,18 @@ def triage(error: str | None, cause: str | None, report: dict[str, Any] | None) 
                 tips.append(tip)
         return {"kind": "contract", "transient": False, "explanation": f"The source data does not meet its contract. {detail}",
                 "suggestion": " ".join(tips) or "Ask the data owner to correct the source data, then sync again. Nothing was written to the raw zone."}
+    if any(h in text for h in SCHEMA_HINTS):
+        what = "column" if "column" in text else "table"
+        return {"kind": "schema", "transient": False,
+                "explanation": f"The {what} does not exist in the source database. {_message(cause)[:200]}".strip(),
+                "suggestion": "Create it in the source database (for data_adjustment: run the esg-rds-seed init action), or remove it from the sync. Retrying does not help."}
     if any(h in text for h in ACCESS_HINTS):
         return {"kind": "access", "transient": False, "explanation": "The extract job could not authenticate or was not allowed to read the source.",
                 "suggestion": "Check the read-only database user and its secret, and the job role permissions."}
     if any(h in text for h in TRANSIENT_HINTS):
         return {"kind": "infrastructure", "transient": True, "explanation": "The extract failed because of a connection or capacity problem that is usually temporary.",
                 "suggestion": "The orchestrator retries once automatically. If it fails again, check the database and network."}
-    short = (cause or error or "no details")[:200]
+    short = (_message(cause) or error or "no details")[:200]
     return {"kind": "unknown", "transient": False, "explanation": f"The extract failed for a reason the orchestrator does not recognise: {short}",
             "suggestion": "Open the Glue job run log for details."}
 
