@@ -302,6 +302,8 @@ The platform reads the aggregated zone (and the raw loan book for portfolio anal
 | DynamoDB chat jobs | answer per chat turn (no prompt) | 14 days |
 | DynamoDB strategy memory | trials and successes per failure type x strategy | kept |
 | DynamoDB conversations | conversation titles and PII-masked transcript per user | 14 days (TTL) |
+| `esg-output-reports-<acct>/governance/masking-policy/` | masking policy versions and the live policy | kept |
+| `esg-output-reports-<acct>/data-alerts/`, `data-adjustments/` | alert follow-up, correction requests and decisions | kept |
 | AgentCore Memory `esg_chat_memory` | conversation events for the agent's context | 14 days |
 | `esg-output-reports-<acct>/report-configs/` | saved Report Builder configurations | kept |
 
@@ -323,6 +325,16 @@ The platform reads the aggregated zone (and the raw loan book for portfolio anal
 - **Metrics catalog.** `lambda/_shared/esg_metric_catalog.py` lists every metric the report needs (GRI, POJK 51,
   PCAF) and which entity types it applies to. Environmental metrics are derived from activity data; social, governance
   and finance metrics come from `esg_metric`. A metric that is not delivered is "not reported", never zero.
+- **Effective data.** The ledger and every Data Hub query read `esg_curated.activity_effective` and
+  `esg_curated.esg_metric_effective`: the source rows with approved corrections from `esg.data_adjustment` applied.
+  A replacement applies only while the source still holds the value it corrected, an added record only while the
+  source has none, so a correction retires itself when the source is fixed.
+- **Corrections (maker-checker).** `lambda/platform_api/adjustments.py`: an admin requests a correction from a
+  correctable alert (the server rebuilds the rows from the alert; only the numbers come from the client), another admin
+  or a master approves, `esg-data-adjust` (VPC, database user `esg_adjust` with INSERT/UPDATE on that table only)
+  writes it, and a sync of `data_adjustment` brings it to the lake. Revoking is written the same way.
+- **Alert follow-up.** Status, PIC, due date and note per alert id in `data-alerts/status-<year>.json`; accepted
+  alerts reopen when their content changes; alerts that disappear after a sync are listed as resolved.
 - **Data alerts.** Computed on every bundle load: activity not collected by an entity, partial coverage, missing
   months per facility, anomalies (a month above 3x the facility's other months), high share of estimates, missing
   factors, unit mismatches and catalog metrics not reported. Each alert names the impact and the action. The synthetic
@@ -381,6 +393,8 @@ The platform reads the aggregated zone (and the raw loan book for portfolio anal
 | Ledger as an Athena view over raw activity data | A Glue job writing curated emissions | Recalculation with another factor set needs no reload; SQL testable locally |
 | Hybrid chat history (AgentCore Memory + DynamoDB) | DynamoDB only; Memory only | Memory gives the agent context; DynamoDB gives titles and listing for the UI |
 | Template changes as versioned drafts with admin publish | Edit in place | Every report change is reviewed and can be rolled back |
+| Corrections in a separate table, applied by views | Edit the source rows | The source system stays the system of record; auditors see original and corrected values |
+| Masking policy in the app can only add to a fixed floor; guardrail in CDK | Edit the guardrail from the UI | No drift between CDK and the live guardrail; nobody can switch built-in protection off |
 
 ---
 

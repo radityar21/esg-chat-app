@@ -367,7 +367,34 @@ routes, agent tool `get_esg_data`).
 Regenerating the synthetic data (optional): `python scripts\generate_group_data.py` (fixed seed, same files), then
 `pip install duckdb` and `python scripts\datahub_local.py` to refresh the frontend demo snapshot.
 
-### 11.3 Demonstrating data triage
+### 11.3 Upgrading to the corrections release (one time)
+Adds data alert follow-up, maker-checker corrections (table `esg.data_adjustment`, Lambda `esg-data-adjust`, database
+user `esg_adjust`), the masking policy editor and FinOps usage per agent. From `esg-reporting-poc\`, venv active:
+```powershell
+git pull origin main-agentcore
+python scripts\build_all.py
+cd infra
+cdk deploy EsgDataStack EsgPlatformStack --app "python app.py" -c appUrl=$APP --require-approval never
+cd ..
+python scripts\apply_ddl.py                       # 22 statements: table data_adjustment + 3 views
+'{"action":"init"}' | Set-Content p.json -Encoding ascii
+aws lambda invoke --function-name esg-rds-seed --payload fileb://p.json --cli-binary-format raw-in-base64-out out.json; Get-Content out.json
+```
+Expected from `init`: `"tables": [..., "data_adjustment"]` and `"adjust_writer": "esg_adjust"`. Do not run `load`: it
+is not needed, and `init` must come after the `EsgDataStack` deploy (it reads the new writer secret).
+Nothing else needs a sync: corrections reach the data lake by themselves after each approval (a sync of
+`data_adjustment` only, about 3 minutes).
+
+How it is used:
+- **Data alerts** (ESG Data Hub): admins and masters set a status (Open, Acknowledged, Resolved, Accepted as-is,
+  Not an issue), PIC, due date and note. Alerts are recomputed after every sync; "Accepted" reopens when the numbers
+  change.
+- **Correct data** (gaps, anomalies, metrics not reported): one admin submits, another admin or a master approves
+  (never the same person). The source tables are not changed; a correction stops applying when the source is fixed.
+- **Masking policy** (AI Governance > PII masking): admins save drafts, masters publish. Built-in detectors cannot be
+  switched off; the Bedrock guardrail stays in CDK.
+
+### 11.4 Demonstrating data triage
 ```powershell
 '{"action":"inject","kind":"rename_column"}' | Set-Content p.json -Encoding ascii     # blocking: hr_metrics contract fails
 aws lambda invoke --function-name esg-rds-seed --payload fileb://p.json --cli-binary-format raw-in-base64-out out.json
@@ -379,7 +406,7 @@ does not start the ETL. `"kind":"range"` plants a warning instead (data loads, a
 aws lambda invoke --function-name esg-rds-seed --payload fileb://p.json --cli-binary-format raw-in-base64-out out.json
 ```
 
-### 11.4 Logs
+### 11.5 Logs
 ```powershell
 aws logs tail /aws/bedrock-agentcore/runtimes/$($RT.Split('/')[-1])-DEFAULT --since 30m      # agent
 aws logs tail /aws/lambda/esg-platform-api --since 30m                                       # API
@@ -387,12 +414,12 @@ aws logs tail /aws/lambda/esg-section-gen --since 30m                           
 aws logs tail /aws-glue/jobs/error --since 30m                                               # Glue errors
 ```
 
-### 11.5 Tuning without code changes
+### 11.6 Tuning without code changes
 Runtime environment variables (AgentCore console > runtime > edit, or change `platform_stack.py` and redeploy):
 `MODEL_ROUTING_PROFILE` (`quality` | `balanced` | `economy`), `SECTION_BUDGET_USD` (0.40), `RUN_BUDGET_USD` (1.50),
 `MAX_CORRECTION_ATTEMPTS` (4). Validator: `VALIDATOR_CALIBRATION` on `esg-validation` (`on` | `off`).
 
-### 11.6 Retention and running cost
+### 11.7 Retention and running cost
 - Logs 14 days. DynamoDB usage and chat-job tables 14 days (TTL). S3 prefixes `agent-ledger/`, `executions/`,
   `platform-cache/`, `etl-reports/` and Athena results 14 days.
 - Kept: generated reports, raw/curated/aggregated data, KB documents, compliance attestations, strategy memory.

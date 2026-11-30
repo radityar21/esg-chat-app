@@ -28,7 +28,7 @@ export default function FacilityDrawer({ facilityId, year, efSet = 'ID_NATIONAL'
             <div className="mb-4"><Tabs value={tab} onChange={setTab} tabs={[{ id: 'summary', label: 'By activity' }, { id: 'records', label: `Records · ${d.data.records.length}` }]} /></div>
             {tab === 'summary' ? (
               <table className="w-full text-xs">
-                <thead><tr className="text-left text-white/40 uppercase tracking-wider text-[10px]">{['Activity', 'Scope', 'Quantity', 'Factor (kgCO2e/unit)', 'tCO2e', 'Months', 'Estimated'].map((h) => <th key={h} className="py-2 pr-3 font-semibold">{h}</th>)}</tr></thead>
+                <thead><tr className="text-left text-white/40 uppercase tracking-wider text-[10px]">{['Activity', 'Scope', 'Quantity', 'Factor (kgCO2e/unit)', 'tCO2e', 'Months', 'Estimated', 'Adjusted'].map((h) => <th key={h} className="py-2 pr-3 font-semibold">{h}</th>)}</tr></thead>
                 <tbody>
                   {d.data.activities.map((a) => (
                     <tr key={a.activity_type} className="border-t border-white/[0.05]">
@@ -39,6 +39,7 @@ export default function FacilityDrawer({ facilityId, year, efSet = 'ID_NATIONAL'
                       <td className="py-2 pr-3 text-white font-semibold tabular-nums">{t(a.tco2e_market, 2)}</td>
                       <td className={`py-2 pr-3 tabular-nums ${a.months < 12 && a.scope !== 1 ? 'text-esg-amber' : 'text-white/60'}`}>{a.months}</td>
                       <td className="py-2 pr-3 text-white/60">{a.estimated ? <span className="text-esg-amber">{a.estimated}</span> : '—'}</td>
+                      <td className="py-2 pr-3 text-white/60">{a.adjusted ? <span className="text-esg-amber">{a.adjusted}</span> : '—'}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -51,7 +52,8 @@ export default function FacilityDrawer({ facilityId, year, efSet = 'ID_NATIONAL'
                     <tr key={r.activity_id} className="border-t border-white/[0.04]">
                       <td className="py-1.5 pr-2 text-white/60">{r.month}</td>
                       <td className="py-1.5 pr-2 text-white/80">{r.activity_label}</td>
-                      <td className="py-1.5 pr-2 tabular-nums text-white/70">{t(r.quantity, 1)} {r.unit}{r.instrument_qty ? <div className="text-[10px] text-accent-teal">REC {t(r.instrument_qty)} kWh</div> : null}</td>
+                      <td className="py-1.5 pr-2 tabular-nums text-white/70">{t(r.quantity, 1)} {r.unit}{r.instrument_qty ? <div className="text-[10px] text-accent-teal">REC {t(r.instrument_qty)} kWh</div> : null}
+                        {r.adjustment_id && <div className="text-[10px] text-esg-amber" title={r.adjustment_id}>Adjusted · source {r.source_quantity == null ? 'had no record' : `${t(r.source_quantity, 1)} (not corrected)`}</div>}</td>
                       <td className="py-1.5 pr-2 tabular-nums text-white/60">{t(r.factor_kgco2e, 4)}</td>
                       <td className="py-1.5 pr-2 tabular-nums text-white">{t(r.tco2e_market, 3)}</td>
                       <td className="py-1.5 pr-2 text-white/50">{r.estimated ? <span className="inline-flex items-center gap-1 text-esg-amber"><AlertTriangle size={10} />estimate</span> : r.data_source}</td>

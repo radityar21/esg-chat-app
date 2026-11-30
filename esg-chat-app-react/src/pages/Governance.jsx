@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
+import MaskingPolicy from '../components/MaskingPolicy'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend } from 'recharts'
 import { ShieldAlert, Lock, Cpu, Coins, ArrowRight, Database, ScanEye, EyeOff, Brain, Play, Pause, Zap } from 'lucide-react'
 import { HR_ROWS, COLUMN_CLASS, maskRow, maskText, SAMPLE_NOTE, MODELS, TASKS, runCosts, singleCall } from '../data/governance'
@@ -74,6 +75,8 @@ function Pii({ onStatus }) {
           ))}
         </div>
       </Panel>
+
+      <MaskingPolicy />
 
       <Panel title="Employee records: before and after" subtitle="Social-pillar data (gender, pay, workplace incidents)"
         right={<div className="flex gap-2 items-center">

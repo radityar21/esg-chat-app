@@ -144,6 +144,8 @@ Live or demo: with the three `VITE_*` variables set (Amplify environment) every 
 | Change a data contract | `glue_jobs/esg_contracts.py` |
 | Change the group synthetic data (entities, facilities, activity, metrics) | `scripts/generate_group_data.py`, then `scripts/datahub_local.py` for the demo snapshot |
 | Change an emission factor of the group ledger | `emission_factor` seed (generator `COMMON_FACTORS`, `GRID_*`), ledger view in `sql/ddl/06_group_data.sql` |
+| Change the correction workflow (maker-checker) | `lambda/platform_api/adjustments.py`, `lambda/data_adjust/handler.py`, views in `sql/ddl/06_group_data.sql` |
+| Change PII detectors or the masking policy rules | `lambda/_shared/pii_guard.py`, `lambda/platform_api/masking.py` (the guardrail: `infra/stacks/platform_stack.py`) |
 | Change which ESG metrics are expected, or a data alert rule | `lambda/_shared/esg_metric_catalog.py`, `lambda/platform_api/datahub.py` (`data_alerts`) |
 | Change report sections per framework | `lambda/_shared/report_catalog.py` |
 | Change the Report Builder, template versions or saved configurations | `lambda/platform_api/report_builder.py`, `esg-chat-app-react/src/pages/ReportBuilder.jsx` |
@@ -158,7 +160,7 @@ Live or demo: with the three `VITE_*` variables set (Amplify environment) every 
 | Change a page | `esg-chat-app-react/src/pages/` |
 | Change colours, cards, charts style | `esg-chat-app-react/src/components/ui.jsx`, `tailwind.config.js` |
 | Change the run checkpoints shown in the UI | `lambda/platform_api/progress.py`, `esg-chat-app-react/src/components/RunProgress.jsx` |
-| See why a run failed | Report Runs page (checkpoints and agent timeline), or the logs in DEPLOY_PLATFORM.md section 11.4 |
+| See why a run failed | Report Runs page (checkpoints and agent timeline), or the logs in DEPLOY_PLATFORM.md section 11.5 |
 
 ---
 
