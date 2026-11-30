@@ -18,6 +18,7 @@ HTTP routes (API Gateway HTTP API, payload v2, Cognito JWT authorizer on every r
     GET  /data/metrics?year=   GET  /data/alerts?year=   GET  /data/factors?year=
     POST /data/alerts/status [admin]   GET /data/adjustments   GET /data/adjustments/suggest?year=&alert_id= [admin]
     POST /data/adjustments/{request|decide|revoke} [admin; maker-checker in adjustments.py]
+    GET  /governance/masking-policy   POST /governance/masking-policy/{draft|preview} [admin]   POST .../publish [master]
     GET  /admin/users [admin]  POST /admin/users/{invite|role|enabled|delete|reset-password} [admin; rules in users.py]
 Roles come from the ``cognito:groups`` claim: ``master-administrator`` (every admin right plus user deletion, password
 resets and the master role), ``admin`` and ``viewer``. A user in none of them is rejected.
@@ -31,7 +32,7 @@ import json
 import logging
 from typing import Any, Callable
 
-from platform_api import adjustments, agent_api, common, compliance, conversations, datahub, ghg, users, governance, portfolio, progress, report_builder, reports
+from platform_api import adjustments, agent_api, common, compliance, conversations, datahub, ghg, masking, users, governance, portfolio, progress, report_builder, reports
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -78,6 +79,10 @@ ACTIONS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "data_adjust_request": adjustments.request,
     "data_adjust_decide": adjustments.decide,
     "data_adjust_revoke": adjustments.revoke,
+    "masking_policy": masking.get_policy,
+    "masking_draft": masking.save_draft,
+    "masking_publish": masking.publish,
+    "masking_preview": masking.preview,
 }
 
 ROUTES: dict[tuple[str, str], str] = {
@@ -94,11 +99,14 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/data/adjustments"): "data_adjustments", ("GET", "/data/adjustments/suggest"): "data_adjust_suggest",
     ("POST", "/data/adjustments/request"): "data_adjust_request", ("POST", "/data/adjustments/decide"): "data_adjust_decide",
     ("POST", "/data/adjustments/revoke"): "data_adjust_revoke",
+    ("GET", "/governance/masking-policy"): "masking_policy", ("POST", "/governance/masking-policy/draft"): "masking_draft",
+    ("POST", "/governance/masking-policy/publish"): "masking_publish", ("POST", "/governance/masking-policy/preview"): "masking_preview",
 }
 AGENT_ONLY = {"report_config_get", "template_get", "template_propose", "alert_context", "data_query"}  # agent-only actions are not routed
 ADMIN_ONLY = {"compliance_attest", "regulatory_scan_start", "data_alert_status", "data_adjust_suggest", "data_adjust_request", "data_adjust_decide",
-              "data_adjust_revoke"}
-ACTOR_ACTIONS = {"data_alert_status", "data_adjustments", "data_adjust_request", "data_adjust_decide", "data_adjust_revoke"}  # get _actor / _actor_id
+              "data_adjust_revoke", "masking_draft", "masking_preview"}
+MASTER_ONLY = {"masking_publish"}
+ACTOR_ACTIONS = {"data_alert_status", "data_adjustments", "data_adjust_request", "data_adjust_decide", "data_adjust_revoke", "masking_draft", "masking_publish"}  # get _actor / _actor_id
 
 
 def _claims(event: dict[str, Any]) -> dict[str, Any]:
@@ -172,6 +180,8 @@ def _http(event: dict[str, Any]) -> dict[str, Any]:
             return common.response(404, {"error": f"no route for {method} {path}"})
         if action in ADMIN_ONLY and not is_admin:
             return common.response(403, {"error": "administrator role required"})
+        if action in MASTER_ONLY and role != users.MASTER:
+            return common.response(403, {"error": "master administrator role required"})
         if action in ("agent_chat", "report_generate"):
             params["_user"] = user
         if action in ACTOR_ACTIONS:

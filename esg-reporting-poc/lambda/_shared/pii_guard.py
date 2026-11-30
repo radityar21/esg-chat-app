@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import re
+import time
 from typing import Any
 
 _secret_cache: bytes | None = None
@@ -71,33 +73,121 @@ CLASSIFICATION: dict[str, tuple[str, str]] = {
 }
 
 
+# ── masking policy (configured in the app: Governance > PII masking) ─────────────────────────────
+# The floor never changes: the built-in detectors are always on. A policy can only add to it (optional detectors, own
+# patterns) or switch a detector from token to redact. The Bedrock guardrail is a separate layer, set in CDK.
+BUILTIN = ("NIK", "NPWP", "EMAIL", "PHONE", "PERSON")
+_LUHN_CARD = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+OPTIONAL: dict[str, tuple[re.Pattern[str], str]] = {
+    "BANK_ACCOUNT": (re.compile(r"(?i)\b(?:no\.?\s*rek(?:ening)?|rekening|rek\.|account(?:\s*no\.?)?|acc\.?\s*no\.?)\s*[:#]?\s*(\d[\d\- ]{7,20}\d)"),
+                     "Bank account numbers after 'rekening', 'no. rek', 'account no'"),
+    "CARD": (_LUHN_CARD, "Payment card numbers (13-19 digits, Luhn check)"),
+    "ADDRESS": (re.compile(r"\b(?:Jl\.?|Jalan|Gg\.?|Gang|Komplek|Perum(?:ahan)?)\s+[A-Z][^\n,;]{2,60}?(?:\s+No\.?\s*\d+[A-Za-z]?)?(?=[,;\n.]|$)"),
+                "Street addresses (Jl./Jalan/Gang/Komplek/Perumahan ...)"),
+}
+DEFAULT_POLICY: dict[str, Any] = {"modes": {k: "token" for k in BUILTIN}, "optional": {k: False for k in OPTIONAL}, "custom": []}
+POLICY_KEY = "governance/masking-policy/live.json"
+_policy_cache: dict[str, Any] = {"at": 0.0, "policy": None}
+
+
+def _luhn(digits: str) -> bool:
+    d = [int(c) for c in digits if c.isdigit()]
+    if not 13 <= len(d) <= 19:
+        return False
+    total = 0
+    for i, n in enumerate(reversed(d)):
+        if i % 2:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+    return total % 10 == 0
+
+
+def normalize_policy(p: dict[str, Any] | None) -> dict[str, Any]:
+    """Fill gaps from the default and enforce the floor (built-ins on). Unknown keys are dropped."""
+    p = p or {}
+    modes = {k: ("redact" if (p.get("modes") or {}).get(k) == "redact" else "token") for k in BUILTIN}
+    optional = {k: bool((p.get("optional") or {}).get(k)) for k in OPTIONAL}
+    custom = []
+    for c in (p.get("custom") or [])[:20]:
+        try:
+            custom.append({"name": str(c["name"]), "pattern": str(c["pattern"]), "mode": "redact" if c.get("mode") == "redact" else "token",
+                           "rx": re.compile(str(c["pattern"]))})
+        except (KeyError, re.error, TypeError):
+            continue  # an invalid stored pattern is skipped, never fatal
+    return {"modes": modes, "optional": optional, "custom": custom}
+
+
+def load_policy() -> dict[str, Any]:
+    """Live policy from S3 (MASKING_POLICY_BUCKET), cached 60 s. Without the bucket, or on any error: the default."""
+    bucket = os.environ.get("MASKING_POLICY_BUCKET")
+    if not bucket:
+        return normalize_policy(DEFAULT_POLICY)
+    if _policy_cache["policy"] is not None and time.time() - _policy_cache["at"] < 60:
+        return _policy_cache["policy"]
+    try:
+        import boto3
+
+        body = boto3.client("s3").get_object(Bucket=bucket, Key=POLICY_KEY)["Body"].read()
+        pol = normalize_policy(json.loads(body))
+    except Exception:  # noqa: BLE001 - no policy published yet, or S3 unreachable: the default (floor) still masks
+        pol = normalize_policy(DEFAULT_POLICY)
+    _policy_cache.update(at=time.time(), policy=pol)
+    return pol
+
+
 def token(kind: str, value: str, n: int = 4) -> str:
     digest = hmac.new(_secret(), f"{kind}:{value}".encode(), hashlib.sha256).hexdigest().upper()
     return f"{kind}_{digest[:n]}"
 
 
-def mask_text(text: str, mode: str = "tokenize", roster: list[str] | None = None) -> tuple[str, list[dict[str, Any]]]:
-    """Mask PII inside free text. Returns (masked_text, findings)."""
+def mask_text(text: str, mode: str = "tokenize", roster: list[str] | None = None,
+              policy: dict[str, Any] | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """Mask PII inside free text. Returns (masked_text, findings).
+    ``mode="redact"`` redacts everything; otherwise each detector follows the policy (live policy when not given)."""
     if not isinstance(text, str) or not text:
         return text, []
+    pol = normalize_policy(policy) if policy is not None else load_policy()
     findings: list[dict[str, Any]] = []
     out = text
 
-    def _sub(kind: str):
+    def _redact(kind: str, custom_mode: str | None = None) -> bool:
+        if mode != "tokenize":
+            return True
+        return (custom_mode or pol["modes"].get(kind, "token")) == "redact"
+
+    def _sub(kind: str, custom_mode: str | None = None):
         def repl(m: re.Match[str]) -> str:
             findings.append({"type": kind, "length": len(m.group(0))})
-            return f"[{token(kind, m.group(0))}]" if mode == "tokenize" else "[REDACTED]"
+            return "[REDACTED]" if _redact(kind, custom_mode) else f"[{token(kind, m.group(0))}]"
         return repl
 
     for kind, rx in _PATTERNS:
         out = rx.sub(_sub(kind), out)
+    if pol["optional"].get("BANK_ACCOUNT"):
+        def _acct(m: re.Match[str]) -> str:
+            findings.append({"type": "BANK_ACCOUNT", "length": len(m.group(1))})
+            t = "[REDACTED]" if _redact("BANK_ACCOUNT") else f"[{token('BANK_ACCOUNT', re.sub(r'[^0-9]', '', m.group(1)))}]"
+            return m.group(0)[: m.start(1) - m.start(0)] + t
+        out = OPTIONAL["BANK_ACCOUNT"][0].sub(_acct, out)
+    if pol["optional"].get("CARD"):
+        def _card(m: re.Match[str]) -> str:
+            if not _luhn(m.group(0)):
+                return m.group(0)
+            return _sub("CARD")(m)
+        out = OPTIONAL["CARD"][0].sub(_card, out)
+    if pol["optional"].get("ADDRESS"):
+        out = OPTIONAL["ADDRESS"][0].sub(_sub("ADDRESS"), out)
+    for c in pol["custom"]:
+        out = c["rx"].sub(_sub(c["name"], c["mode"]), out)
     for name in sorted(roster or [], key=len, reverse=True):
         if name and name in out:
             out = re.sub(re.escape(name), _sub("PERSON"), out)
 
     def _honorific(m: re.Match[str]) -> str:
         findings.append({"type": "PERSON", "length": len(m.group(2))})
-        t = f"[{token('PERSON', m.group(2))}]" if mode == "tokenize" else "[REDACTED]"
+        t = "[REDACTED]" if _redact("PERSON") else f"[{token('PERSON', m.group(2))}]"
         return f"{m.group(1)} {t}"
 
     out = HONORIFIC_RE.sub(_honorific, out)
