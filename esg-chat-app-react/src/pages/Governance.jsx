@@ -253,12 +253,16 @@ function FinOpsLive({ d }) {
             <Bar dataKey="cost_usd" name="Spend" fill={C.teal} radius={[4, 4, 0, 0]} />
           </BarChart></ResponsiveContainer></div>
         </Panel>
-        <Panel className="col-span-5" title="Cost by subsidiary" subtitle="Joined from execution metadata">
-          <div className="space-y-2.5">
-            {d.by_subsidiary.map((s) => (
-              <div key={s.key}><div className="flex justify-between text-xs mb-1"><span className="text-white/75">{s.key}</span><span className="text-white/50 tabular-nums">${s.cost_usd.toFixed(2)} · {s.calls} calls</span></div>
-                <div className="h-1.5 rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-accent-teal" style={{ width: (t.cost_usd ? (s.cost_usd / t.cost_usd) * 100 : 0) + '%' }} /></div></div>
+        <Panel className="col-span-5" title="Usage by agent" subtitle="Which component used the tokens, and on which model">
+          <div className="space-y-3">
+            {(d.by_agent || []).map((a) => (
+              <div key={a.key}>
+                <div className="flex justify-between text-xs mb-1"><span className="text-white/85">{a.label}</span><span className="text-white/55 tabular-nums">${a.cost_usd.toFixed(3)} · {a.calls} calls</span></div>
+                <div className="h-1.5 rounded-full bg-white/[0.06]"><div className="h-full rounded-full bg-accent-teal" style={{ width: (t.cost_usd ? (a.cost_usd / t.cost_usd) * 100 : 0) + '%' }} /></div>
+                <div className="text-[10px] text-white/40 mt-1">{fmt(a.tokens_in)} in / {fmt(a.tokens_out)} out · {Object.entries(a.models || {}).map(([m, n]) => `${m} ${fmt(n)}`).join(' · ')}{a.desc ? ` · ${a.desc}` : ''}</div>
+              </div>
             ))}
+            {!d.by_agent?.length && <p className="text-xs text-white/40">No calls yet.</p>}
           </div>
         </Panel>
       </div>
@@ -278,6 +282,20 @@ function FinOpsLive({ d }) {
           </div>
           <p className="text-[10px] text-white/30 mt-4">{d.pricing_note} Switch with the MODEL_ROUTING_PROFILE environment variable; quality is the default.</p>
         </Panel>
+      </div>
+      <div className="grid grid-cols-12 gap-5">
+        <Panel className={d.by_user ? 'col-span-7' : 'col-span-12'} title="By run" subtitle="Report and sync runs with the most model usage" pad={false}>
+          <table className="w-full text-xs"><thead><tr className="text-white/40 text-left"><th className="px-6 py-2">Run</th><th className="text-right">Calls</th><th className="text-right">Tokens in / out</th><th className="text-right px-6">Cost</th></tr></thead>
+            <tbody>{(d.by_run || []).map((r) => <tr key={r.key} className="border-t border-white/[0.05] row-hover"><td className="px-6 py-2.5"><div className="text-white/85">{r.label}</div><div className="text-[10px] font-mono text-white/35">{r.key}</div></td><td className="text-right tabular-nums text-white/60">{r.calls}</td><td className="text-right tabular-nums text-white/60">{fmt(r.tokens_in)} / {fmt(r.tokens_out)}</td><td className="text-right px-6 tabular-nums text-white">${r.cost_usd.toFixed(3)}</td></tr>)}
+              {!d.by_run?.length && <tr><td colSpan={4} className="px-6 py-4 text-white/40">No pipeline runs in this period (chat turns are not runs).</td></tr>}</tbody></table>
+        </Panel>
+        {d.by_user && (
+          <Panel className="col-span-5" title="By user" subtitle="Chat usage per person (administrators only)" pad={false}>
+            <table className="w-full text-xs"><thead><tr className="text-white/40 text-left"><th className="px-6 py-2">User</th><th className="text-right">Calls</th><th className="text-right">Tokens</th><th className="text-right px-6">Cost</th></tr></thead>
+              <tbody>{d.by_user.map((r) => <tr key={r.key} className="border-t border-white/[0.05]"><td className="px-6 py-2.5 text-white/85 truncate max-w-[200px]">{r.user}</td><td className="text-right tabular-nums text-white/60">{r.calls}</td><td className="text-right tabular-nums text-white/60">{fmt(r.tokens_in + r.tokens_out)}</td><td className="text-right px-6 tabular-nums text-white">${r.cost_usd.toFixed(3)}</td></tr>)}
+                {!d.by_user.length && <tr><td colSpan={4} className="px-6 py-4 text-white/40">No chat usage yet.</td></tr>}</tbody></table>
+          </Panel>
+        )}
       </div>
     </div>
   )

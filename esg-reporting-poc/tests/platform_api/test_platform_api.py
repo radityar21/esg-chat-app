@@ -200,6 +200,26 @@ def test_finops_summary_attribution_and_projection():
     assert s["projection_by_profile_usd"]["economy"] <= s["projection_by_profile_usd"]["quality"]
 
 
+def test_finops_usage_by_agent_user_and_run():
+    items = [
+        {"day": "2026-11-27", "task": "agent_chat", "model": "sonnet", "tokens_in": 9000, "tokens_out": 1000, "cost_usd": 0.04, "baseline_cost_usd": 0.04,
+         "source": "agent", "user": "sub-1", "execution_id": ""},
+        {"day": "2026-11-27", "task": "agent_planner", "model": "haiku", "tokens_in": 900, "tokens_out": 100, "cost_usd": 0.001, "baseline_cost_usd": 0.004,
+         "source": "agent_critic", "execution_id": "e1"},
+        {"day": "2026-11-27", "task": "section_complex", "model": "sonnet", "tokens_in": 5000, "tokens_out": 2000, "cost_usd": 0.045, "baseline_cost_usd": 0.045,
+         "source": "section_gen", "execution_id": "e1"},
+    ]
+    meta = lambda k: {"pipeline": "esg_report", "params": {"reporting_year": 2024, "framework": "GRI_305"}}  # noqa: E731
+    s = governance.summarize(items, 1, meta_get=meta, today=datetime(2026, 11, 27, tzinfo=timezone.utc))
+    ag = {r["key"]: r for r in s["by_agent"]}
+    assert set(ag) == {"orchestrator", "critic", "section_gen"}
+    assert ag["orchestrator"]["label"] == "AgentCore orchestrator" and ag["orchestrator"]["tokens_in"] == 9000 and ag["orchestrator"]["models"] == {"sonnet": 10000}
+    assert s["by_user"] is None  # not shown without the administrator flag
+    assert s["by_run"][0]["key"] == "e1" and s["by_run"][0]["calls"] == 2 and s["by_run"][0]["label"] == "esg_report · 2024 · GRI_305"
+    s2 = governance.summarize(items, 1, meta_get=meta, today=datetime(2026, 11, 27, tzinfo=timezone.utc), user_names=lambda u: "raditya@x.co")
+    assert s2["by_user"] == [{"key": "sub-1", "calls": 1, "tokens_in": 9000, "tokens_out": 1000, "cost_usd": 0.04, "user": "raditya@x.co"}]
+
+
 def test_finops_without_table_is_explicit(monkeypatch):
     monkeypatch.delenv("USAGE_TABLE", raising=False)
     r = governance.finops_summary({"days": 7})

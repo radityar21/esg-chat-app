@@ -78,6 +78,11 @@ def test_sync_agent_steps_with_child_etl():
     doc2 = {"status": "escalated", "result": {"tables": {"a": {"status": "ok"}, "b": {"status": "failed"}}}, "events": []}
     ag2 = {s["key"]: s for s in P.agent_steps("data_sync", doc2, "SUCCEEDED")}
     assert ag2["etl"]["status"] == "skipped" and "not every table" in ag2["etl"]["detail"] and ag2["done"]["status"] == "warning"
+    running_child = {"status": "running", "steps": [{"label": "Calculate", "status": "running"}]}
+    ag3 = {s["key"]: s for s in P.agent_steps("data_sync", doc, "SUCCEEDED", running_child)}
+    assert ag3["etl"]["status"] == "running" and ag3["done"]["status"] == "pending"
+    assert P.overall("SUCCEEDED", doc, running_child) == "running"  # older runs said "completed" while the ETL still ran
+    assert P.overall("SUCCEEDED", doc, child) == "completed"
 
 
 def test_progress_end_to_end_with_fakes():

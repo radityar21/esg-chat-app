@@ -180,7 +180,8 @@ def agent_steps(pipeline: str, doc: dict[str, Any], sfn_status: str, child: dict
         else:
             step("etl", "Run the Scope 1, 2, 3 ETL", "skipped" if done_agent else "pending",
                  "not started: not every table loaded" if done_agent and tables and ok < len(tables) else None)
-        step("done", "Data up to date", ("warning" if st == "escalated" else "done") if done_agent else "pending")
+        etl_open = child is not None and child.get("status") not in TERMINAL_AGENT
+        step("done", "Data up to date", "pending" if etl_open or not done_agent else ("warning" if st == "escalated" else "done"))
         return steps
 
     if pipeline == "ghg_inventory":
@@ -188,8 +189,10 @@ def agent_steps(pipeline: str, doc: dict[str, Any], sfn_status: str, child: dict
     return steps
 
 
-def overall(sfn_status: str, doc: dict[str, Any]) -> str:
+def overall(sfn_status: str, doc: dict[str, Any], child: dict[str, Any] | None = None) -> str:
     st = doc.get("status")
+    if child is not None and child.get("status") not in TERMINAL_AGENT and st != "failed":
+        return "running"  # a sync whose downstream ETL is still running (runs recorded before this rule said "completed")
     if st in TERMINAL_AGENT:
         return st
     if sfn_status in ("FAILED", "TIMED_OUT", "ABORTED") and st not in ("running", "pending"):
@@ -220,6 +223,6 @@ def progress(execution_id: str, sfn: Any = None, get: Callable[[str], Any] | Non
             except Exception:  # noqa: BLE001 - the parent progress must still render
                 child = None
     steps += agent_steps(pipeline, doc, sfn_status, child)
-    return {"execution_id": execution_id, "pipeline": pipeline, "sfn_status": sfn_status, "status": overall(sfn_status, doc),
+    return {"execution_id": execution_id, "pipeline": pipeline, "sfn_status": sfn_status, "status": overall(sfn_status, doc, child),
             "params": {k: v for k, v in json.loads(d.get("input") or "{}").items() if k != "section_templates"} if depth == 0 else None, "started_at": _iso(d.get("startDate")),
             "stopped_at": _iso(d.get("stopDate")), "steps": steps, "child": child}

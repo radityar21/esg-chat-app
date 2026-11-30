@@ -109,6 +109,18 @@ class Directory:
 
 
 DIRECTORY = Directory()
+_NAMES: dict[str, Any] = {"at": 0.0, "map": {}}
+
+
+def email_of(username: str) -> str:
+    """Email for a Cognito username (sub), cached 5 minutes. Falls back to the username."""
+    if time.time() - _NAMES["at"] > 300:
+        try:
+            _NAMES["map"] = {u["username"]: u["email"] for u in DIRECTORY.list_users()}
+        except Exception:  # noqa: BLE001 - FinOps must not fail because the directory cannot be read
+            _NAMES["map"] = {}
+        _NAMES["at"] = time.time()
+    return _NAMES["map"].get(username) or username
 
 
 # ── audit ─────────────────────────────────────────────────────────────────────────────────────────

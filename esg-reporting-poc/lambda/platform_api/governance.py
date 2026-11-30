@@ -59,6 +59,34 @@ def _table() -> Any:
     return boto3.resource("dynamodb", region_name=common.REGION).Table(os.environ["USAGE_TABLE"])
 
 
+# which component made the call (usage_meter "source"), as shown in the FinOps page
+AGENTS = {
+    "agent": ("orchestrator", "AgentCore orchestrator", "Chat turns: plans, calls tools, explains results"),
+    "agent_critic": ("critic", "Agent critic", "Reviews repaired report sections"),
+    "section_gen": ("section_gen", "Section generator", "Writes report sections in the Step Functions pipeline"),
+    "reg_monitor": ("reg_classifier", "Regulatory classifier", "Classifies new regulatory items"),
+}
+
+
+def _agent(it: dict[str, Any]) -> str:
+    src = str(it.get("source") or "")
+    if src in AGENTS:
+        return AGENTS[src][0]
+    if str(it.get("task") or "") == "agent_chat":
+        return "orchestrator"
+    return src or "other"
+
+
+def _run_label(exec_id: str, meta_get: Callable[[str], Any]) -> str:
+    try:
+        m = meta_get(f"executions/{exec_id}/meta.json") or {}
+    except Exception:  # noqa: BLE001
+        m = {}
+    p = m.get("params") or m.get("input") or {}
+    bits = [str(m.get("pipeline") or "run"), str(p.get("reporting_year") or m.get("reporting_year") or ""), str(p.get("framework") or m.get("framework") or "")]
+    return " · ".join(b for b in bits if b)
+
+
 def _subsidiary(exec_id: str, cache: dict[str, str], meta_get: Callable[[str], Any]) -> str:
     if not exec_id:
         return "Unattributed"
@@ -71,8 +99,10 @@ def _subsidiary(exec_id: str, cache: dict[str, str], meta_get: Callable[[str], A
     return cache[exec_id]
 
 
-def summarize(items: list[dict[str, Any]], days: int, meta_get: Callable[[str], Any] | None = None, today: datetime | None = None) -> dict[str, Any]:
-    """Aggregate usage items. Pure function (no AWS) so it is unit-testable."""
+def summarize(items: list[dict[str, Any]], days: int, meta_get: Callable[[str], Any] | None = None, today: datetime | None = None,
+              user_names: Callable[[str], str] | None = None) -> dict[str, Any]:
+    """Aggregate usage items. Pure function (no AWS) so it is unit-testable. ``user_names`` (administrators only) adds
+    the usage per user; without it the user breakdown is left out."""
     meta_get = meta_get or common.s3_get
     today = today or datetime.now(timezone.utc)
     cache: dict[str, str] = {}
@@ -82,12 +112,22 @@ def summarize(items: list[dict[str, Any]], days: int, meta_get: Callable[[str], 
     by_model: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     by_task: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     by_sub: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    by_agent: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    agent_models: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    by_user: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    by_run: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     projected = {p: 0.0 for p in mr.PROFILES}
     for it in items:
         c, b = f(it.get("cost_usd")), f(it.get("baseline_cost_usd"))
         ti, to, ci = int(f(it.get("tokens_in"))), int(f(it.get("tokens_out"))), int(f(it.get("cached_in")))
-        for agg, key in ((by_day, it.get("day")), (by_model, it.get("model")), (by_task, it.get("task")),
-                         (by_sub, _subsidiary(it.get("execution_id", ""), cache, meta_get))):
+        groups = [(by_day, it.get("day")), (by_model, it.get("model")), (by_task, it.get("task")),
+                  (by_sub, _subsidiary(it.get("execution_id", ""), cache, meta_get)), (by_agent, _agent(it))]
+        if user_names is not None and it.get("user"):
+            groups.append((by_user, str(it["user"])))
+        if it.get("execution_id"):
+            groups.append((by_run, str(it["execution_id"])))
+        agent_models[_agent(it)][str(it.get("model") or "?")] += ti + to
+        for agg, key in groups:
             a = agg[key]
             a["calls"] += 1
             a["tokens_in"] += ti
@@ -117,6 +157,11 @@ def summarize(items: list[dict[str, Any]], days: int, meta_get: Callable[[str], 
                    "prompt_cache_saved_usd": round(cache_saved, 4)},
         "projection_by_profile_usd": {p: round(v, 4) for p, v in projected.items()},
         "daily": series, "by_model": rows(by_model), "by_task": rows(by_task), "by_subsidiary": rows(by_sub),
+        "by_agent": [{**r, "label": next((v[1] for v in AGENTS.values() if v[0] == r["key"]), r["key"]),
+                      "desc": next((v[2] for v in AGENTS.values() if v[0] == r["key"]), ""),
+                      "models": {m: int(n) for m, n in agent_models[r["key"]].items()}} for r in rows(by_agent)],
+        "by_user": [{**r, "user": user_names(r["key"])} for r in rows(by_user)] if user_names is not None else None,
+        "by_run": [{**r, "label": _run_label(r["key"], meta_get)} for r in rows(by_run)[:10]],
         "pricing_note": "List prices in model_routing.MODELS; estimates only. Cache saving counts cached input tokens billed at 10%.",
     }
 
@@ -133,4 +178,9 @@ def finops_summary(params: dict[str, Any], table: Any | None = None, meta_get: C
     items: list[dict[str, Any]] = []
     for i in range(days):
         items += _query_day(table, (now - timedelta(days=i)).strftime("%Y-%m-%d"))
-    return summarize(items, days, meta_get, now)
+    names = None
+    if params.get("_admin"):
+        from . import users
+
+        names = users.email_of
+    return summarize(items, days, meta_get, now, names)

@@ -161,6 +161,8 @@ def _http(event: dict[str, Any]) -> dict[str, Any]:
             return common.response(403, {"error": "administrator role required"})
         if action in ("agent_chat", "report_generate"):
             params["_user"] = user
+        if action == "finops_summary":
+            params["_admin"] = is_admin  # usage per user is shown to administrators only
         return common.response(200, ACTIONS[action](params))
     except users.Forbidden as exc:
         return common.response(403, {"error": str(exc)})

@@ -35,7 +35,8 @@ export default function RunProgress({ executionId, compact = false, onDone }) {
         if (stop) return
         setP(r)
         setError(null)
-        if (TERMINAL.has(r.status)) {
+        const open = r.steps?.some((s) => s.status === 'running') || (r.child && !TERMINAL.has(r.child.status))
+        if (TERMINAL.has(r.status) && !open) {
           if (r.pipeline === 'esg_report') {
             const l = await api(`/agent/runs/${encodeURIComponent(executionId)}`).catch(() => null)
             if (!stop && l?.ledger?.result?.download_url) setDownload(l.ledger.result)

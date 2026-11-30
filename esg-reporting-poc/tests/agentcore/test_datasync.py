@@ -74,13 +74,19 @@ def test_planner_routes_sync_requests():
 
 # ── supervisor ────────────────────────────────────────────────────────────────────────────────────
 def test_all_tables_loaded_starts_the_downstream_etl_and_waits_for_it():
+    seen = {}
+
     def on_start(aws, arn, sm, payload):
         if sm == GHG_SM:
+            seen["status_while_etl"] = sup.ledger.load(sync_arn[0])["status"]
             aws.finish(arn, "SUCCEEDED", {"ok": True})
+    sync_arn = []
     aws, sup = make({t: report() for t in SYNC_TABLES}, on_start)
     arn = run_sync(sup, aws, [ok(t) for t in SYNC_TABLES])
+    sync_arn.append(arn)
     res = sup.supervise(arn)
     assert res["state"] == "completed"
+    assert seen["status_while_etl"] == "running"  # not "completed" before the ETL finished
     r = res["result"]
     assert r["etl_execution_id"] and r["etl_state"] == "completed"
     assert any(sm == GHG_SM for sm, _ in aws.started)

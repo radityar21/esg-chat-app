@@ -108,7 +108,9 @@ class DataSyncMixin:
             self.ledger.event(arn, doc, "escalated", f"Sync finished with problems in: {', '.join(failed)}. The raw zone still holds the last good data; the downstream ETL was not started.")
             notes.append({"section": "pipeline", "level": "action", "label": "ETL not started", "text": "The downstream ETL was not started because not every table loaded. Fix the tables above and sync again."})
         else:
-            doc["status"] = "completed"
+            # the sync is only complete when the downstream ETL is: until then the run stays "running" so the UI keeps updating
+            doc["status"] = "running" if inp.get("run_etl", True) else "completed"
+            doc["result"] = result  # table results are visible while the ETL runs
             self.ledger.event(arn, doc, "sync_loaded", f"All {len(tables)} tables loaded.")
             if inp.get("run_etl", True):
                 started = self.start("ghg_inventory", {"reporting_year": year}, subsidiary=doc.get("subsidiary", "bank"), requested_by="data_sync", parent=arn)
@@ -121,6 +123,7 @@ class DataSyncMixin:
                     notes.append({"section": "etl", "level": "action", "label": "ETL problem", "text": "The tables loaded, but the downstream ETL did not finish cleanly. Open its run for the explanation."})
                     self.ledger.event(arn, doc, "escalated", f"The downstream ETL ended as '{etl.get('state')}'.")
                 else:
+                    doc["status"] = "completed"
                     notes.append({"section": "etl", "level": "ok", "label": "ETL finished", "text": "Scope 1, 2 and 3 calculations and the aggregation finished; curated and aggregated data are up to date."})
                     self.ledger.event(arn, doc, "etl_finished", "The downstream ETL finished: curated and aggregated zones are up to date.")
         doc["sections"] = {t: {"status": "ok" if v["status"] == "ok" else "unresolved", "explanations": []} for t, v in tables.items()}
