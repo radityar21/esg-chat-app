@@ -52,6 +52,8 @@ def run_sync(sup, aws, results, **params):
 def test_triage_kinds():
     assert D.triage("Glue.AWSGlueException", "DATA_CONTRACT_FAILED: loan_portfolio 2024: x", None)["kind"] == "contract"
     assert D.triage("X", "Communications link failure", None)["transient"] is True
+    busy = D.triage("Glue.ConcurrentRunsExceededException", "Concurrent runs exceeded. (Service: AWSGlue; Status Code: 400; Error Code: ConcurrentRunsExceededException)", None)
+    assert busy["kind"] == "infrastructure" and busy["transient"] is True
     assert D.triage("X", "FATAL: password authentication failed for user", None)["kind"] == "access"
     t = D.triage("X", "weird", None)
     assert t["kind"] == "unknown" and not t["transient"]

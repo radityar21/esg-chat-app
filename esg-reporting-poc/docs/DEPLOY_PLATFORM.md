@@ -345,8 +345,8 @@ Then, in the AI Assistant: `Sync the 2023 data from the database` and, when it f
 database` (about 10 minutes each). Open **ESG Data Hub** and press **Refresh**.
 
 What the deploy changes: `EsgFoundationStack` (section generator template map and report catalog, report state machine
-passes the language and sections), `EsgDataStack` (contracts and seed for the 5 new tables, data sync runs 4 tables in
-parallel), `EsgPlatformStack` (Report Builder, findings workflow, conversations table, AgentCore Memory, `/data/*`
+passes the language and sections), `EsgDataStack` (contracts and seed for the 5 new tables, data sync runs 3 tables in
+parallel and waits when the Glue job is busy), `EsgPlatformStack` (Report Builder, findings workflow, conversations table, AgentCore Memory, `/data/*`
 routes, agent tool `get_esg_data`).
 
 Regenerating the synthetic data (optional): `python scripts\generate_group_data.py` (fixed seed, same files), then

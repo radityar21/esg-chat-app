@@ -16,7 +16,8 @@ from __future__ import annotations
 from typing import Any
 
 TRANSIENT_HINTS = ("timed out", "timeout", "connection refused", "could not connect", "connection reset", "communications link failure",
-                   "throttl", "too many connections", "service unavailable", "unable to execute http request", "internal error")
+                   "throttl", "too many connections", "service unavailable", "unable to execute http request", "internal error",
+                   "concurrent runs exceeded", "concurrentrunsexceeded")  # Glue job busy: another sync (or the other year) was still running
 ACCESS_HINTS = ("access denied", "accessdenied", "permission denied", "authentication failed", "password authentication", "not authorized")
 
 SUGGESTIONS = {

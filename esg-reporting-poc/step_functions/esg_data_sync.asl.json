@@ -5,7 +5,7 @@
     "SyncTables": {
       "Type": "Map",
       "ItemsPath": "$.tables",
-      "MaxConcurrency": 4,
+      "MaxConcurrency": 3,
       "ItemSelector": {
         "table.$": "$$.Map.Item.Value",
         "reporting_year.$": "$.reporting_year",
@@ -27,6 +27,7 @@
               }
             },
             "ResultPath": "$.glue",
+            "Retry": [{ "ErrorEquals": ["Glue.ConcurrentRunsExceededException"], "IntervalSeconds": 45, "MaxAttempts": 6, "BackoffRate": 1.5, "MaxDelaySeconds": 180 }],
             "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.failure", "Next": "Failed" }],
             "Next": "Ok"
           },
