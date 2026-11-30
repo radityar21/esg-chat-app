@@ -38,6 +38,13 @@ dyf = glue.create_dynamic_frame.from_options(
     connection_type="postgresql",
     connection_options={"useConnectionProperties": "true", "connectionName": args["CONNECTION_NAME"], "dbtable": f"{args['SCHEMA']}.{table}"})
 src = dyf.toDF()
+if "reporting_year" not in src.columns and spec.get("min_rows", 1) == 0:
+    # an empty table may come back without a schema; build an empty frame from the contract so the raw zone is cleared
+    from pyspark.sql import types as T
+
+    spark_type = {"string": T.StringType(), "double": T.DoubleType(), "int": T.IntegerType(), "bigint": T.LongType(), "boolean": T.BooleanType(), "date": T.DateType()}
+    fields = [T.StructField(c, spark_type[r["type"]], True) for c, r in spec["columns"].items()] + [T.StructField("reporting_year", T.IntegerType(), True)]
+    src = glue.spark_session.createDataFrame([], T.StructType(fields))
 if "reporting_year" not in src.columns:
     raise RuntimeError(f"DATA_CONTRACT_FAILED: {table} {year}: Column 'reporting_year' is not present in the source table.")
 df = src.filter(F.col("reporting_year") == year).drop("reporting_year").cache()

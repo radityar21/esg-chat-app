@@ -88,8 +88,20 @@ class EsgDataStack(Stack):
         reader_secret.grant_read(tools)
         tools.add_to_role_policy(iam.PolicyStatement(actions=["s3:GetObject"], resources=[f"arn:aws:s3:::{out_bucket}/etl-reports/*"]))
 
+        # corrections approved in the app: a separate database user that can only write esg.data_adjustment
+        adjust_secret = sm.Secret(self, "AdjustSecret", secret_name="esg/rds/adjust-writer", description="Database user esg_adjust: writes esg.data_adjustment only",
+                                  generate_secret_string=sm.SecretStringGenerator(secret_string_template='{"username":"esg_adjust"}', generate_string_key="password",
+                                                                                  password_length=32, exclude_punctuation=True))
+        adjust_secret.grant_read(seed)
+        seed.add_environment("ADJUST_SECRET_ARN", adjust_secret.secret_arn)
+        adjust = _lambda.Function(self, "AdjustFn", function_name="esg-data-adjust", handler="data_adjust.handler.lambda_handler", code=code("data_adjust"),
+                                  timeout=Duration.seconds(30), memory_size=256, description="Writes approved data corrections (maker-checker) to esg.data_adjustment",
+                                  environment={**env, "ADJUST_SECRET_ARN": adjust_secret.secret_arn}, **common)
+        adjust_secret.grant_read(adjust)
+
         CfnOutput(self, "SyncStateMachineArn", value=f"arn:aws:states:{region}:{acct}:stateMachine:{SYNC_SM}")
         CfnOutput(self, "ExtractJobName", value=JOB)
         CfnOutput(self, "SeedFunctionName", value=seed.function_name)
         CfnOutput(self, "DataToolsFunctionName", value=tools.function_name)
+        CfnOutput(self, "DataAdjustFunctionName", value=adjust.function_name)
         machine.node.add_dependency(job)

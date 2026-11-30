@@ -135,7 +135,7 @@ def test_overview_and_agent_views(b24, monkeypatch):
     monkeypatch.setattr(datahub, "bundle", lambda year, refresh=False: b24)
     o = datahub.overview({"year": 2024}, b24)
     assert {d["table"] for d in o["datasets"]} == set(datahub.RAW_TABLES)
-    assert all(d["rows"] for d in o["datasets"])
+    assert all(d["rows"] for d in o["datasets"] if d["table"] != "data_adjustment")  # no corrections yet
     assert o["alerts"]["counts"]["high"] > 0 and len(o["lineage"]) == 6
     for view in ("overview", "ledger", "alerts", "metrics"):
         assert datahub.agent_query({"view": view, "year": 2024})

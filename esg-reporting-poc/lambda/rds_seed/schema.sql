@@ -50,3 +50,15 @@ CREATE TABLE IF NOT EXISTS esg.esg_metric (
     entity_id TEXT NOT NULL, pillar TEXT NOT NULL, topic TEXT NOT NULL, metric TEXT NOT NULL, dimension TEXT NOT NULL, value DOUBLE PRECISION NOT NULL,
     unit TEXT, data_source TEXT, standard_ref TEXT, reporting_year INTEGER NOT NULL,
     PRIMARY KEY (reporting_year, entity_id, metric, dimension))
+;
+
+-- Approved corrections made in the app (Data Hub, maker-checker). The source tables are never changed; the ledger views
+-- apply these rows on top of them. Written only by the esg-data-adjust Lambda (role esg_adjust: INSERT/UPDATE here only).
+CREATE TABLE IF NOT EXISTS esg.data_adjustment (
+    adjustment_id TEXT NOT NULL, request_id TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, alert_id TEXT,
+    entity_id TEXT NOT NULL, facility_id TEXT, activity_id TEXT, activity_type TEXT, unit TEXT, reporting_month INTEGER,
+    quantity DOUBLE PRECISION, original_quantity DOUBLE PRECISION, is_estimated BOOLEAN NOT NULL DEFAULT false,
+    pillar TEXT, topic TEXT, metric TEXT, dimension TEXT, value DOUBLE PRECISION, standard_ref TEXT,
+    reason TEXT NOT NULL, evidence_ref TEXT, requested_by TEXT NOT NULL, requested_at TEXT NOT NULL,
+    approved_by TEXT NOT NULL, approved_at TEXT NOT NULL, revoked_by TEXT, revoked_at TEXT,
+    reporting_year INTEGER NOT NULL, PRIMARY KEY (reporting_year, adjustment_id))

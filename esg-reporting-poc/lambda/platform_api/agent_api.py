@@ -62,6 +62,17 @@ def chat_submit(body: dict[str, Any], jobs: Any = None, invoke: Any = None) -> d
     return {"job_id": job_id, "session_id": sid, "status": "queued"}
 
 
+def start_runtime_job(payload: dict[str, Any], user: str, jobs: Any = None, invoke: Any = None) -> dict[str, Any]:
+    """Queue a direct runtime call (for example a sync of the corrections table after an approval)."""
+    payload = {**payload, "user": user}
+    job_id = uuid.uuid4().hex
+    sid = f"start-{uuid.uuid4().hex}"
+    (jobs or _jobs()).put_item(Item={"job_id": job_id, "user": user or "system", "status": "queued", "session_id": sid, "created_at": int(time.time()),
+                                     "ttl": int(time.time()) + JOB_TTL_DAYS * 86400})
+    (invoke or _invoke_self)({"action": "agent_chat_worker", "job_id": job_id, "runtime_payload": payload, "session_id": sid, "user": user})
+    return {"job_id": job_id, "status": "queued"}
+
+
 def start_submit(body: dict[str, Any], jobs: Any = None, invoke: Any = None) -> dict[str, Any]:
     """Queue a pipeline start from the Report Builder. The AgentCore orchestrator starts and supervises it, exactly like a
     run requested in chat; the job result carries the execution id."""

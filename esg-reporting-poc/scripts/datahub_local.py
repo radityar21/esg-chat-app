@@ -35,6 +35,12 @@ def connect():
         con.execute(f"CREATE SCHEMA {s}")
     for t in RAW:
         con.execute(f"CREATE TABLE esg_raw.{t} AS SELECT * FROM read_csv('{ROOT / 'data' / 'seed' / 'rds' / (t + '.csv.gz')}')")
+    # corrections approved in the app: empty locally unless a test inserts rows (same columns as the Athena table)
+    con.execute("""CREATE TABLE esg_raw.data_adjustment (adjustment_id VARCHAR, request_id VARCHAR, kind VARCHAR, status VARCHAR, alert_id VARCHAR,
+        entity_id VARCHAR, facility_id VARCHAR, activity_id VARCHAR, activity_type VARCHAR, unit VARCHAR, reporting_month INTEGER, quantity DOUBLE,
+        original_quantity DOUBLE, is_estimated BOOLEAN, pillar VARCHAR, topic VARCHAR, metric VARCHAR, dimension VARCHAR, value DOUBLE,
+        standard_ref VARCHAR, reason VARCHAR, evidence_ref VARCHAR, requested_by VARCHAR, requested_at VARCHAR, approved_by VARCHAR,
+        approved_at VARCHAR, revoked_by VARCHAR, revoked_at VARCHAR, reporting_year INTEGER)""")
     con.execute("CREATE TABLE esg_aggregated.ghg_summary_annual (metric_key VARCHAR, reporting_year INTEGER, scope1_tco2e DOUBLE, "
                 "scope2_location_tco2e DOUBLE, scope2_market_tco2e DOUBLE)")
     # the published inventory comes from the report pipeline in AWS; locally the table is empty, so no reconciliation is shown

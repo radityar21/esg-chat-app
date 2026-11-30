@@ -117,6 +117,27 @@ CONTRACTS: dict[str, dict[str, Any]] = {
             "reporting_month": {"type": "int", "nullable": False, "min": 1, "max": 12},
         },
     },
+    # corrections approved in the app; usually empty, so zero rows is valid
+    "data_adjustment": {
+        "partitions": [], "min_rows": 0, "unique": ["adjustment_id"],
+        "columns": {
+            "adjustment_id": {"type": "string", "nullable": False}, "request_id": {"type": "string", "nullable": False},
+            "kind": {"type": "string", "nullable": False, "enum": ["activity_replace", "activity_add", "metric_set"]},
+            "status": {"type": "string", "nullable": False, "enum": ["approved", "revoked"]}, "alert_id": {"type": "string", "null_ok": True},
+            "entity_id": {"type": "string", "nullable": False}, "facility_id": {"type": "string", "null_ok": True},
+            "activity_id": {"type": "string", "null_ok": True}, "activity_type": {"type": "string", "null_ok": True},
+            "unit": {"type": "string", "null_ok": True}, "reporting_month": {"type": "int", "null_ok": True, "min": 1, "max": 12},
+            "quantity": {"type": "double", "null_ok": True, "min": 0}, "original_quantity": {"type": "double", "null_ok": True, "min": 0},
+            "is_estimated": {"type": "boolean", "nullable": False}, "pillar": {"type": "string", "null_ok": True},
+            "topic": {"type": "string", "null_ok": True}, "metric": {"type": "string", "null_ok": True},
+            "dimension": {"type": "string", "null_ok": True}, "value": {"type": "double", "null_ok": True},
+            "standard_ref": {"type": "string", "null_ok": True}, "reason": {"type": "string", "nullable": False},
+            "evidence_ref": {"type": "string", "null_ok": True}, "requested_by": {"type": "string", "nullable": False},
+            "requested_at": {"type": "string", "nullable": False}, "approved_by": {"type": "string", "nullable": False},
+            "approved_at": {"type": "string", "nullable": False}, "revoked_by": {"type": "string", "null_ok": True},
+            "revoked_at": {"type": "string", "null_ok": True},
+        },
+    },
     "esg_metric": {
         "partitions": [], "min_rows": 1, "unique": ["entity_id", "metric", "dimension"],
         "columns": {

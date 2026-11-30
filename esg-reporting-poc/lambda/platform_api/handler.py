@@ -16,6 +16,8 @@ HTTP routes (API Gateway HTTP API, payload v2, Cognito JWT authorizer on every r
     GET  /data/overview?year=&approach=&ef_set=        GET  /data/ledger?year=&approach=control|equity&ef_set=&entity=
     GET  /data/facilities?year=&entity=                GET  /data/facility?year=&facility_id=&ef_set=
     GET  /data/metrics?year=   GET  /data/alerts?year=   GET  /data/factors?year=
+    POST /data/alerts/status [admin]   GET /data/adjustments   GET /data/adjustments/suggest?year=&alert_id= [admin]
+    POST /data/adjustments/{request|decide|revoke} [admin; maker-checker in adjustments.py]
     GET  /admin/users [admin]  POST /admin/users/{invite|role|enabled|delete|reset-password} [admin; rules in users.py]
 Roles come from the ``cognito:groups`` claim: ``master-administrator`` (every admin right plus user deletion, password
 resets and the master role), ``admin`` and ``viewer``. A user in none of them is rejected.
@@ -29,7 +31,7 @@ import json
 import logging
 from typing import Any, Callable
 
-from platform_api import agent_api, common, compliance, conversations, datahub, ghg, users, governance, portfolio, progress, report_builder, reports
+from platform_api import adjustments, agent_api, common, compliance, conversations, datahub, ghg, users, governance, portfolio, progress, report_builder, reports
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -70,6 +72,12 @@ ACTIONS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "data_metrics": datahub.metrics,
     "data_alerts": datahub.alerts,
     "data_factors": datahub.factors,
+    "data_alert_status": datahub.set_alert_status,
+    "data_adjustments": adjustments.list_requests,
+    "data_adjust_suggest": adjustments.suggest,
+    "data_adjust_request": adjustments.request,
+    "data_adjust_decide": adjustments.decide,
+    "data_adjust_revoke": adjustments.revoke,
 }
 
 ROUTES: dict[tuple[str, str], str] = {
@@ -82,10 +90,15 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/reports/catalog"): "report_catalog", ("GET", "/reports/configs"): "report_configs", ("POST", "/reports/generate"): "report_generate",
     ("GET", "/data/overview"): "data_overview", ("GET", "/data/ledger"): "data_ledger", ("GET", "/data/facilities"): "data_facilities",
     ("GET", "/data/facility"): "data_facility", ("GET", "/data/metrics"): "data_metrics", ("GET", "/data/alerts"): "data_alerts",
-    ("GET", "/data/factors"): "data_factors",
+    ("GET", "/data/factors"): "data_factors", ("POST", "/data/alerts/status"): "data_alert_status",
+    ("GET", "/data/adjustments"): "data_adjustments", ("GET", "/data/adjustments/suggest"): "data_adjust_suggest",
+    ("POST", "/data/adjustments/request"): "data_adjust_request", ("POST", "/data/adjustments/decide"): "data_adjust_decide",
+    ("POST", "/data/adjustments/revoke"): "data_adjust_revoke",
 }
 AGENT_ONLY = {"report_config_get", "template_get", "template_propose", "alert_context", "data_query"}  # agent-only actions are not routed
-ADMIN_ONLY = {"compliance_attest", "regulatory_scan_start"}
+ADMIN_ONLY = {"compliance_attest", "regulatory_scan_start", "data_alert_status", "data_adjust_suggest", "data_adjust_request", "data_adjust_decide",
+              "data_adjust_revoke"}
+ACTOR_ACTIONS = {"data_alert_status", "data_adjustments", "data_adjust_request", "data_adjust_decide", "data_adjust_revoke"}  # get _actor / _actor_id
 
 
 def _claims(event: dict[str, Any]) -> dict[str, Any]:
@@ -161,11 +174,16 @@ def _http(event: dict[str, Any]) -> dict[str, Any]:
             return common.response(403, {"error": "administrator role required"})
         if action in ("agent_chat", "report_generate"):
             params["_user"] = user
+        if action in ACTOR_ACTIONS:
+            params["_actor_id"] = user
+            params["_actor"] = users.email_of(actor["username"]) if action != "data_adjustments" else ""
         if action == "finops_summary":
             params["_admin"] = is_admin  # usage per user is shown to administrators only
         return common.response(200, ACTIONS[action](params))
     except users.Forbidden as exc:
         return common.response(403, {"error": str(exc)})
+    except adjustments.WriteError as exc:
+        return common.response(502, {"error": str(exc)})
     except (ValueError, KeyError) as exc:
         return common.response(400, {"error": str(exc)})
     except common.AthenaError as exc:

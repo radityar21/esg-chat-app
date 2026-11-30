@@ -100,8 +100,12 @@ def invoke(payload: dict[str, Any], context: Any = None) -> dict[str, Any]:
     if mode == "ledger":
         return service.ledger.load(service.supervisor._arn(payload["execution_id"]))
     if mode == "start":  # Report Builder: start and supervise a pipeline with an explicit configuration
-        return service.start(str(payload.get("pipeline", "esg_report")), int(payload["reporting_year"]), payload.get("framework"),
-                             None, "bank", True, language=payload.get("language"), sections=payload.get("sections"))
+        pipeline = str(payload.get("pipeline", "esg_report"))
+        if pipeline not in ("esg_report", "data_sync"):
+            return {"started": False, "error": f"mode start does not run {pipeline!r}"}
+        return service.start(pipeline, int(payload["reporting_year"]), payload.get("framework"), None, "bank", True,
+                             tables=payload.get("tables"), run_etl=bool(payload.get("run_etl", True)),
+                             language=payload.get("language"), sections=payload.get("sections"))
     if mode != "chat":
         return {"error": f"unknown mode {mode!r}"}
 

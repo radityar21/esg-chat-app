@@ -11,7 +11,9 @@ bundle in Python, so switching them in the UI costs no Athena query.
 
 from __future__ import annotations
 
+import hashlib
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
@@ -30,6 +32,7 @@ RAW_TABLES = {
     "activity_data": "Activity data (energy, fuel, water, waste, travel)", "esg_metric": "Social, governance and finance metrics",
     "energy_consumption": "Bank energy meter data (report pipeline)", "loan_portfolio": "Bank loan book (PCAF)",
     "hr_metrics": "Bank HR summary", "scope3_operational_activity": "Bank Scope 3 categories 1-7 (report pipeline)",
+    "data_adjustment": "Corrections approved in the app (maker-checker)",
 }
 
 
@@ -74,13 +77,13 @@ def queries(year: int) -> dict[str, str]:
             FROM esg_raw.facility WHERE reporting_year = {y}""",
         "coverage": f"""
             SELECT f.entity_id, a.activity_type, count(DISTINCT a.facility_id) AS facilities
-            FROM esg_raw.activity_data a JOIN esg_raw.facility f ON f.facility_id = a.facility_id AND f.reporting_year = a.reporting_year
+            FROM esg_curated.activity_effective a JOIN esg_raw.facility f ON f.facility_id = a.facility_id AND f.reporting_year = a.reporting_year
             WHERE a.reporting_year = {y} GROUP BY 1, 2""",
         "gaps": f"""
             WITH req AS (SELECT * FROM (VALUES {monthly}) AS t(activity_type)),
                  fac AS (SELECT facility_id, entity_id, facility_name FROM esg_raw.facility WHERE reporting_year = {y}),
                  got AS (SELECT facility_id, activity_type, count(DISTINCT reporting_month) AS months
-                         FROM esg_raw.activity_data WHERE reporting_year = {y} GROUP BY 1, 2)
+                         FROM esg_curated.activity_effective WHERE reporting_year = {y} GROUP BY 1, 2)
             SELECT fac.entity_id, fac.facility_id, fac.facility_name, req.activity_type, coalesce(got.months, 0) AS months
             FROM fac CROSS JOIN req LEFT JOIN got ON got.facility_id = fac.facility_id AND got.activity_type = req.activity_type
             WHERE coalesce(got.months, 0) BETWEEN 1 AND 11""",
@@ -90,17 +93,25 @@ def queries(year: int) -> dict[str, str]:
                        (sum(quantity) OVER (PARTITION BY facility_id, activity_type) - quantity)
                            / (count(*) OVER (PARTITION BY facility_id, activity_type) - 1) AS others_avg,
                        count(*) OVER (PARTITION BY facility_id, activity_type) AS n
-                FROM esg_raw.activity_data
+                FROM esg_curated.activity_effective
                 WHERE reporting_year = {y} AND activity_type IN ('electricity_grid', 'natural_gas', 'diesel_stationary', 'gasoline_fleet', 'diesel_fleet', 'water_supply')
             ) t WHERE n >= 6 AND others_avg > 0 AND quantity > 3 * others_avg
             ORDER BY quantity / others_avg DESC LIMIT 25""",
         "metrics": f"""
             SELECT reporting_year, entity_id, pillar, topic, metric, dimension, value, unit, data_source, standard_ref
-            FROM esg_raw.esg_metric WHERE reporting_year IN ({years})""",
+            FROM esg_curated.esg_metric_effective WHERE reporting_year IN ({years})""",
         "factors": f"""
             SELECT ef_set, activity_type, region, unit, scope, category, co2_kg, ch4_kg, n2o_kg, co2e_kg, gwp_ch4, gwp_n2o, gwp_basis, source, notes,
                    co2_kg + ch4_kg * gwp_ch4 + n2o_kg * gwp_n2o + co2e_kg AS factor_kgco2e
             FROM esg_raw.emission_factor WHERE reporting_year = {y}""",
+        "adjustments": f"""
+            SELECT r.adjustment_id, r.request_id, r.kind, r.status, r.alert_id, r.entity_id, r.facility_id, r.activity_id, r.activity_type,
+                   r.reporting_month, r.quantity, r.original_quantity, r.metric, r.value, r.unit, r.approved_by, r.approved_at,
+                   CASE WHEN r.status <> 'approved' THEN 'revoked'
+                        WHEN EXISTS (SELECT 1 FROM esg_curated.activity_effective e WHERE e.adjustment_id = r.adjustment_id AND e.reporting_year = r.reporting_year)
+                          OR EXISTS (SELECT 1 FROM esg_curated.esg_metric_effective m WHERE m.adjustment_id = r.adjustment_id AND m.reporting_year = r.reporting_year)
+                        THEN 'applied' ELSE 'superseded' END AS state
+            FROM esg_raw.data_adjustment r WHERE r.reporting_year = {y}""",
         "counts": " UNION ALL ".join(f"SELECT '{t}' AS tbl, count(*) AS n FROM esg_raw.{t} WHERE reporting_year = {y}" for t in RAW_TABLES),
         "reported": f"""
             SELECT scope1_tco2e, scope2_location_tco2e, scope2_market_tco2e FROM esg_aggregated.ghg_summary_annual
@@ -116,7 +127,7 @@ def queries(year: int) -> dict[str, str]:
     }
 
 
-OPTIONAL = {"reported", "bank_financed", "counts", "stationary_bank"}  # these may fail (older tables) without failing the page
+OPTIONAL = {"reported", "bank_financed", "counts", "stationary_bank", "adjustments"}  # these may fail (older tables) without failing the page
 
 
 def load_bundle(year: int, q: Query | None = None) -> dict[str, Any]:
@@ -388,8 +399,8 @@ def facilities(p: dict[str, Any], b: dict[str, Any] | None = None) -> dict[str, 
     weights = {k: _weight(v, approach) for k, v in ents.items()}
     facs = {f["facility_id"]: f for f in facility_totals(b, ef_set, {k: 1.0 for k in ents}, entity)}  # facility view is gross (100 %)
     alerts_by_fac: dict[str, int] = {}
-    for a in data_alerts(b)["alerts"]:
-        if a.get("facility_id"):
+    for a in with_status(data_alerts(b))["alerts"]:
+        if a.get("facility_id") and a["status"] in OPEN_STATUSES:
             alerts_by_fac[a["facility_id"]] = alerts_by_fac.get(a["facility_id"], 0) + 1
     rows = []
     for m in b["facility_master"]:
@@ -413,7 +424,7 @@ def facility_detail(p: dict[str, Any], q: Query | None = None) -> dict[str, Any]
         raise ValueError("invalid facility id")
     q = q or _athena
     sql = f"""
-        SELECT reporting_month AS month, activity_id, activity_type, quantity, unit, instrument_qty, data_source,
+        SELECT reporting_month AS month, activity_id, activity_type, quantity, unit, instrument_qty, data_source, adjustment_id, source_quantity,
                CAST(is_estimated AS INTEGER) AS estimated, evidence_ref, ef_set, scope, category, ef_unit, ef_source, gwp_basis,
                factor_kgco2e, tco2e, tco2e_market, facility_name, entity_id, entity_name, facility_type, grid_region, province, floor_area_m2, headcount
         FROM esg_curated.ghg_ledger
@@ -425,7 +436,7 @@ def facility_detail(p: dict[str, Any], q: Query | None = None) -> dict[str, Any]
         if not rows:
             raise LookupError(f"No activity data for {fid} in {year}")
         head = rows[0]
-        recs = [{k: r[k] for k in ("month", "activity_id", "activity_type", "quantity", "unit", "instrument_qty", "data_source", "evidence_ref",
+        recs = [{k: r[k] for k in ("month", "activity_id", "activity_type", "quantity", "unit", "instrument_qty", "data_source", "evidence_ref", "adjustment_id", "source_quantity",
                                    "scope", "category", "ef_unit", "ef_source", "factor_kgco2e", "tco2e", "tco2e_market")}
                 | {"estimated": bool(int(r["estimated"] or 0)), "activity_label": cat.ACTIVITY_LABELS.get(r["activity_type"], r["activity_type"])} for r in rows]
         summary: dict[str, dict[str, Any]] = {}
@@ -438,6 +449,7 @@ def facility_detail(p: dict[str, Any], q: Query | None = None) -> dict[str, Any]
             s["tco2e_market"] += _f(r["tco2e_market"])
             s["months"].add(r["month"])
             s["estimated"] += int(r["estimated"])
+            s["adjusted"] = s.get("adjusted", 0) + (1 if r.get("adjustment_id") else 0)
         acts = []
         for s in summary.values():
             s["months"] = len(s["months"])
@@ -595,14 +607,14 @@ def data_alerts(b: dict[str, Any]) -> dict[str, Any]:
             continue
         fid = g["facility_id"]
         alerts.append({"id": f"GAP-{fid}-{g['activity_type']}", "severity": "high" if g["activity_type"] == "electricity_grid" else "medium",
-                       "kind": "missing_months", "entity_id": g["entity_id"], "facility_id": fid,
+                       "kind": "missing_months", "entity_id": g["entity_id"], "facility_id": fid, "activity_type": g["activity_type"], "correctable": True,
                        "title": f"{g['facility_name']}: {missing} months of {label.lower()} missing",
                        "detail": f"{g['months']} of 12 months reported for {year}.",
                        "impact": "Scope 2 is understated for this facility." if g["activity_type"] == "electricity_grid" else "The annual figure is incomplete.",
                        "action": "Request the missing invoices or meter readings; otherwise estimate from the facility's other months and flag it."})
     for (eid, act), gs in small.items():
         label = cat.ACTIVITY_LABELS.get(act, act)
-        alerts.append({"id": f"GAPS-{eid}-{act}", "severity": "medium", "kind": "missing_months", "entity_id": eid,
+        alerts.append({"id": f"GAPS-{eid}-{act}", "severity": "medium", "kind": "missing_months", "entity_id": eid, "activity_type": act, "correctable": True,
                        "facilities": [g["facility_id"] for g in gs][:50],
                        "title": f"{ents.get(eid, {}).get('name', eid)}: {len(gs)} facilities miss 1-2 months of {label.lower()}",
                        "detail": "Records marked as excluded at the source or not delivered. " + ", ".join(g["facility_id"] for g in gs[:8]) + (" ..." if len(gs) > 8 else ""),
@@ -611,7 +623,8 @@ def data_alerts(b: dict[str, Any]) -> dict[str, Any]:
         ratio = _f(o["quantity"]) / _f(o["others_avg"]) if _f(o["others_avg"]) else 0
         label = cat.ACTIVITY_LABELS.get(o["activity_type"], o["activity_type"])
         alerts.append({"id": f"OUT-{o['facility_id']}-{o['activity_type']}-{o['reporting_month']}", "severity": "medium", "kind": "outlier",
-                       "entity_id": o["entity_id"], "facility_id": o["facility_id"],
+                       "entity_id": o["entity_id"], "facility_id": o["facility_id"], "activity_type": o["activity_type"], "month": int(o["reporting_month"]),
+                       "correctable": True,
                        "title": f"{o['facility_id']}: {label.lower()} in month {o['reporting_month']} is {ratio:.1f}x its usual level",
                        "detail": f"{_f(o['quantity']):,.0f} {o['unit']} against an average of {_f(o['others_avg']):,.0f} {o['unit']} in the other months.",
                        "impact": "A data-entry or meter error would overstate emissions.", "action": "Check the source document (evidence reference) and correct or confirm it."})
@@ -641,7 +654,7 @@ def data_alerts(b: dict[str, Any]) -> dict[str, Any]:
             if x["status"] == "missing" and (row["pillar"] != "environment" or row["id"] == "water_discharge_m3"):
                 name = ents.get(x["entity_id"], {}).get("name", x["entity_id"])
                 alerts.append({"id": f"MET-{x['entity_id']}-{row['id']}", "severity": "high" if row["required"] else "low", "kind": "missing_metric",
-                               "entity_id": x["entity_id"], "metric": row["id"], "title": f"{row['label']} not reported by {name}",
+                               "entity_id": x["entity_id"], "metric": row["id"], "correctable": True, "title": f"{row['label']} not reported by {name}",
                                "detail": f"{row['ref']} · {'required' if row['required'] else 'recommended'} for the sustainability report.",
                                "impact": "Shown as 'not reported' in the report; the disclosure checklist stays open.",
                                "action": f"Collect {row['label'].lower()} ({row['unit']}) for {year} from the {row['pillar']} data owner."})
@@ -656,16 +669,84 @@ def data_alerts(b: dict[str, Any]) -> dict[str, Any]:
     return {"year": year, "alerts": alerts, "counts": counts, "kinds": kinds}
 
 
+# ── alert follow-up (admins and masters) ─────────────────────────────────────────────────────────
+ALERT_STATUSES = {"open": "Open", "acknowledged": "Acknowledged", "resolved": "Resolved", "accepted": "Accepted as-is", "not_issue": "Not an issue"}
+OPEN_STATUSES = {"open", "acknowledged"}
+ALERT_ID = re.compile(r"^[A-Z]{2,5}-[A-Za-z0-9_\-]{1,120}$")
+
+
+def _status_key(year: int) -> str:
+    return f"data-alerts/status-{int(year)}.json"
+
+
+def _fingerprint(a: dict[str, Any]) -> str:
+    return hashlib.sha1(f"{a.get('title')}|{a.get('detail')}".encode()).hexdigest()[:12]
+
+
+def with_status(al: dict[str, Any]) -> dict[str, Any]:
+    """Merge the follow-up status into freshly computed alerts.
+    - An alert that is no longer raised but has a stored status is listed under ``resolved_by_sync``.
+    - "Accepted as-is" and "Not an issue" hold only while the alert's content is unchanged; if the numbers change, the
+      alert opens again (``reopened``)."""
+    try:
+        store = common.s3_get(_status_key(al["year"])) or {}
+    except Exception:  # noqa: BLE001 - statuses are an overlay; the alerts themselves must still show
+        store = {}
+    out, seen = [], set()
+    for a in al["alerts"]:
+        st = store.get(a["id"])
+        seen.add(a["id"])
+        row = {**a, "status": "open", "fingerprint": _fingerprint(a)}
+        if st:
+            row.update({k: st.get(k) for k in ("note", "owner", "due", "by", "at")})
+            if st.get("status") in ("accepted", "not_issue") and st.get("fingerprint") != row["fingerprint"]:
+                row["status"], row["reopened"] = "open", True
+            else:
+                row["status"] = st.get("status") or "open"
+        out.append(row)
+    resolved = [{"id": k, **{x: y for x, y in v.items() if x != "history"}} for k, v in store.items() if k not in seen]
+    counts = {s: sum(1 for a in out if a["severity"] == s and a["status"] in OPEN_STATUSES) for s in SEVERITY}
+    by_status = {k: sum(1 for a in out if a["status"] == k) for k in ALERT_STATUSES}
+    return {**al, "alerts": out, "counts": counts, "counts_all": al["counts"], "by_status": by_status, "resolved_by_sync": resolved[:100],
+            "statuses": [{"id": k, "label": v} for k, v in ALERT_STATUSES.items()]}
+
+
+def set_alert_status(p: dict[str, Any]) -> dict[str, Any]:
+    year = common.year_param(p)
+    aid, status = str(p.get("alert_id") or ""), str(p.get("status") or "")
+    if not ALERT_ID.match(aid):
+        raise ValueError("invalid alert id")
+    if status not in ALERT_STATUSES:
+        raise ValueError(f"status must be one of {', '.join(ALERT_STATUSES)}")
+    current = {a["id"]: a for a in data_alerts(bundle(year))["alerts"]}
+    if aid not in current:
+        raise LookupError(f"alert {aid} is not raised for {year} any more")
+    due = str(p.get("due") or "")[:10]
+    if due and not re.match(r"^\d{4}-\d{2}-\d{2}$", due):
+        raise ValueError("due must be YYYY-MM-DD")
+    key = _status_key(year)
+    store = common.s3_get(key) or {}
+    entry = {"status": status, "note": str(p.get("note") or "")[:500], "owner": str(p.get("owner") or "")[:120], "due": due,
+             "by": str(p.get("_actor") or "")[:120], "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "fingerprint": _fingerprint(current[aid]),
+             "title": current[aid]["title"], "severity": current[aid]["severity"], "kind": current[aid]["kind"]}
+    entry["history"] = ((store.get(aid) or {}).get("history") or [])[-19:] + [{k: entry[k] for k in ("status", "by", "at", "note")}]
+    if status == "open":
+        entry["fingerprint"] = ""
+    store[aid] = entry
+    common.s3_put(key, store)
+    return {"ok": True, "alert_id": aid, "status": status}
+
+
 def alerts(p: dict[str, Any], b: dict[str, Any] | None = None) -> dict[str, Any]:
     year = common.year_param(p)
-    return data_alerts(b or bundle(year, _refresh(p)))
+    return with_status(data_alerts(b or bundle(year, _refresh(p))))
 
 
 def overview(p: dict[str, Any], b: dict[str, Any] | None = None) -> dict[str, Any]:
     year = common.year_param(p)
     b = b or bundle(year, _refresh(p))
     led = ledger({"year": year, "approach": p.get("approach") or "control", "ef_set": p.get("ef_set") or "ID_NATIONAL"}, b)
-    al = data_alerts(b)
+    al = with_status(data_alerts(b))
     met = metrics({"year": year}, b)
     counts = {r["tbl"]: int(r["n"]) for r in b.get("counts", [])}
     contracts = {}
@@ -685,11 +766,12 @@ def overview(p: dict[str, Any], b: dict[str, Any] | None = None) -> dict[str, An
         e["floor_area_m2"] += _f(f["floor_area_m2"])
     types = _entity_types(b)
     entities = [{**e, **facs_by_ent.get(e["entity_id"], {}), "type": types.get(e["entity_id"]), "type_label": cat.ENTITY_TYPES.get(types.get(e["entity_id"], ""), ""),
-                 "alerts": sum(1 for a in al["alerts"] if a.get("entity_id") == e["entity_id"])} for e in led["by_entity"]]
+                 "alerts": sum(1 for a in al["alerts"] if a.get("entity_id") == e["entity_id"] and a["status"] in OPEN_STATUSES)} for e in led["by_entity"]]
     datasets = [{"table": t, "label": label, "rows": counts.get(t), "contract": contracts.get(t),
-                 "group": "group" if t in ("entity", "facility", "emission_factor", "activity_data", "esg_metric") else "bank"} for t, label in RAW_TABLES.items()]
+                 "group": "group" if t in ("entity", "facility", "emission_factor", "activity_data", "esg_metric", "data_adjustment") else "bank"} for t, label in RAW_TABLES.items()]
     return {"year": year, "approach": led["approach"], "ef_set": led["ef_set"], "totals": led["totals"], "change_pct": led["change_pct"],
-            "entities": entities, "datasets": datasets, "alerts": {"counts": al["counts"], "kinds": al["kinds"], "top": al["alerts"][:8]},
+            "entities": entities, "datasets": datasets,
+            "alerts": {"counts": al["counts"], "kinds": al["kinds"], "by_status": al["by_status"], "top": [a for a in al["alerts"] if a["status"] in OPEN_STATUSES][:8]},
             "coverage": met["coverage"], "records": sum(int(r["records"] or 0) for r in b["summary"] if int(r["reporting_year"]) == year and r["ef_set"] in ("ID_NATIONAL", "NONE")),
             "lineage": [
                 {"step": "Source database", "detail": "Amazon RDS PostgreSQL, schema esg (9 tables)", "where": "EsgDatabaseStack"},
@@ -715,8 +797,9 @@ def agent_query(p: dict[str, Any]) -> dict[str, Any]:
             "by_activity": [{k: a[k] for k in ("category_label", "activity_label", "quantity", "unit", "tco2e", "estimated_pct", "ef_source")} for a in led["by_activity"]],
             "top_facilities": led["top_facilities"][:5]}
     if view == "alerts":
-        al = data_alerts(b)
-        return {"counts": al["counts"], "alerts": al["alerts"][:25]}
+        al = with_status(data_alerts(b))
+        return {"counts_open": al["counts"], "by_status": al["by_status"],
+                "alerts": [{k: x.get(k) for k in ("id", "severity", "kind", "status", "title", "detail", "impact", "action", "note", "owner")} for x in al["alerts"][:30]]}
     if view == "metrics":
         m = metrics(p, b)
         return {"coverage": m["coverage"], "metrics": [{"id": r["id"], "label": r["label"], "unit": r["unit"], "ref": r["ref"],

@@ -53,7 +53,7 @@ DATA_BUCKETS = ["esg-data-raw", "esg-data-curated", "esg-data-aggregated", "esg-
 IMAGE_EXCLUDE = ["data", "result", "docs", "infra", "cdk.out", "tests", "glue_jobs", "sql", "step_functions", "templates", "prompts",
                  "benchmark_advisory", "scripts", "**/__pycache__", "**/*.pyc", ".git", "*.md", "build", ".pytest_cache", "agent", "config",
                  "lambda/section_gen", "lambda/validation", "lambda/athena_query", "lambda/assembly_doc", "lambda/filter_sections", "lambda/validate_input",
-                 "lambda/dashboard_data", "lambda/history", "lambda/review_handler", "lambda/status_check", "lambda/platform_api", "lambda/agent_trigger", "lambda/rds_seed", "lambda/data_tools"]
+                 "lambda/dashboard_data", "lambda/history", "lambda/review_handler", "lambda/status_check", "lambda/platform_api", "lambda/agent_trigger", "lambda/rds_seed", "lambda/data_tools", "lambda/data_adjust"]
 
 
 class EsgPlatformStack(Stack):
@@ -150,6 +150,8 @@ class EsgPlatformStack(Stack):
                      "cognito-idp:AdminResetUserPassword", "cognito-idp:AdminUserGlobalSignOut"],
             resources=[pool.user_pool_arn]))
         platform_fn.add_to_role_policy(iam.PolicyStatement(actions=["lambda:InvokeFunction"], resources=[platform_fn_arn]))  # asynchronous self-invocation (chat turns, scans)
+        platform_fn.add_to_role_policy(iam.PolicyStatement(actions=["lambda:InvokeFunction"],  # approved data corrections (EsgDataStack)
+                                                           resources=[f"arn:aws:lambda:{region}:{acct}:function:esg-data-adjust"]))
         platform_fn.add_to_role_policy(iam.PolicyStatement(actions=["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:StopQueryExecution"],
                                                            resources=[f"arn:aws:athena:{region}:{acct}:workgroup/esg-reporting-workgroup"]))
         platform_fn.add_to_role_policy(iam.PolicyStatement(actions=["glue:GetTable", "glue:GetTables", "glue:GetDatabase", "glue:GetPartitions"],

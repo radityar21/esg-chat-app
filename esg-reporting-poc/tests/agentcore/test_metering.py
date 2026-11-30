@@ -31,7 +31,10 @@ def test_start_mode_passes_the_report_builder_options(monkeypatch):
     monkeypatch.setattr(app.service, "start", lambda *a, **k: seen.update(a=a, k=k) or {"started": True})
     out = app.invoke({"mode": "start", "pipeline": "esg_report", "reporting_year": 2024, "framework": "OJK_PSPK", "language": "id", "sections": ["scope1"]})
     assert out == {"started": True} and seen["a"][:3] == ("esg_report", 2024, "OJK_PSPK")
-    assert seen["k"] == {"language": "id", "sections": ["scope1"]}
+    assert seen["k"] == {"language": "id", "sections": ["scope1"], "tables": None, "run_etl": True}
+    app.invoke({"mode": "start", "pipeline": "data_sync", "reporting_year": 2024, "tables": ["data_adjustment"], "run_etl": False})
+    assert seen["a"][:2] == ("data_sync", 2024) and seen["k"]["tables"] == ["data_adjustment"] and seen["k"]["run_etl"] is False
+    assert app.invoke({"mode": "start", "pipeline": "ghg_inventory", "reporting_year": 2024})["started"] is False
 
 
 def test_agents_are_separate_per_user_and_memory_is_optional(monkeypatch):

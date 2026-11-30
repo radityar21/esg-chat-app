@@ -32,6 +32,9 @@ TABLES = {  # table -> columns in CSV order are read from the header
 SEED_BUCKET = os.environ.get("SEED_BUCKET", "")
 MASTER = os.environ.get("MASTER_SECRET_ARN", "")
 READER = os.environ.get("READER_SECRET_ARN", "")
+ADJUST = os.environ.get("ADJUST_SECRET_ARN", "")  # writer of esg.data_adjustment (corrections made in the app)
+# esg.data_adjustment is created by schema.sql but is NOT in TABLES: it has no seed file, and load/reset must never
+# truncate or drop corrections that users made and approved.
 
 
 def _init(conn: Any) -> dict[str, Any]:
@@ -46,7 +49,18 @@ def _init(conn: Any) -> dict[str, Any]:
     conn.run(f"GRANT SELECT ON ALL TABLES IN SCHEMA esg TO {role}")
     conn.run(f"ALTER DEFAULT PRIVILEGES IN SCHEMA esg GRANT SELECT ON TABLES TO {role}")
     conn.run(f"REVOKE CREATE ON SCHEMA public FROM {role}")
-    return {"schema": "esg", "tables": list(TABLES), "reader": reader["username"]}
+    out = {"schema": "esg", "tables": list(TABLES) + ["data_adjustment"], "reader": reader["username"]}
+    if ADJUST:
+        w = rds_conn._secret(ADJUST)
+        wrole = pg.identifier(w["username"])
+        wexists = conn.run("SELECT 1 FROM pg_roles WHERE rolname = :n", n=w["username"])
+        wpw = pg.literal(w["password"])
+        conn.run(f"ALTER ROLE {wrole} WITH LOGIN PASSWORD {wpw}" if wexists else f"CREATE ROLE {wrole} LOGIN PASSWORD {wpw}")
+        conn.run(f"GRANT USAGE ON SCHEMA esg TO {wrole}")
+        conn.run(f"GRANT SELECT, INSERT, UPDATE ON esg.data_adjustment TO {wrole}")  # no DELETE, no other table
+        conn.run(f"REVOKE CREATE ON SCHEMA public FROM {wrole}")
+        out["adjust_writer"] = w["username"]
+    return out
 
 
 def _load(conn: Any, reload: bool) -> dict[str, Any]:

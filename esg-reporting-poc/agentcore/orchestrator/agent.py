@@ -192,7 +192,7 @@ def build_agent(service: ToolService, model_id: str | None = None, session_manag
         Args:
             reporting_year: Reporting year to sync (2023 or 2024).
             tables: Subset of energy_consumption, loan_portfolio, hr_metrics, scope3_operational_activity, entity, facility,
-                emission_factor, activity_data, esg_metric. Omit for all.
+                emission_factor, activity_data, esg_metric, data_adjustment. Omit for all.
             run_etl: Start the Scope 1/2/3 ETL afterwards if every table loaded.
         """
         return json.dumps(service.start("data_sync", reporting_year, tables=tables, run_etl=run_etl), default=str)
