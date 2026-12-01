@@ -11,9 +11,12 @@ Creates under build/:
     agent.zip               AgentCore Runtime code package (Linux arm64)
     gluelib/                esg_contracts.py for the Glue extract job (CDK zips this folder, so the module keeps its name)
 """
+import os
 import shutil
+import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,9 +24,39 @@ BUILD = ROOT / "build"
 PIPELINE = ["validate_input", "athena_query", "section_gen", "validation", "filter_sections", "assembly_doc"]
 
 
+def _force_remove(func, path, _exc) -> None:
+    """rmtree error handler: clear the read-only flag (Windows / OneDrive) and try once more."""
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    except OSError:
+        pass
+
+
+def reset_dir(d: Path) -> None:
+    """Empty a build folder. OneDrive and antivirus may hold files for a moment, so retry; if the folder still cannot be
+    removed, clear what is inside and reuse it. Fails loudly instead of leaving a half-deleted folder for CDK to zip."""
+    for attempt in range(5):
+        if not d.exists():
+            break
+        shutil.rmtree(d, onerror=_force_remove)
+        if not d.exists():
+            break
+        time.sleep(1 + attempt)
+    if d.exists():
+        for child in d.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child, onerror=_force_remove)
+            else:
+                _force_remove(os.unlink, str(child), None)
+        left = list(d.iterdir())
+        if left:
+            raise SystemExit(f"Cannot clean {d}: {left[0]} is locked. Pause OneDrive sync or close programs using it, then run again.")
+    d.mkdir(parents=True, exist_ok=True)
+
+
 def pip(target: Path, *args: str) -> None:
-    shutil.rmtree(target, ignore_errors=True)
-    target.mkdir(parents=True)
+    reset_dir(target)
     subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--upgrade", "--target", str(target), *args], check=True)
 
 
@@ -39,10 +72,10 @@ def prune_layer(root: Path) -> None:
 
 def stage_lambdas() -> None:
     stage = BUILD / "lambda-stage"
-    shutil.rmtree(stage, ignore_errors=True)
+    reset_dir(stage)
     for fn in PIPELINE:
         d = stage / fn
-        d.mkdir(parents=True)
+        d.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / "lambda" / fn / "handler.py", d / "handler.py")
         for f in (ROOT / "lambda" / "_shared").glob("*.py"):  # handlers import the shared modules as top-level modules
             shutil.copy2(f, d / f.name)
@@ -51,8 +84,7 @@ def stage_lambdas() -> None:
 
 def stage_gluelib() -> None:
     d = BUILD / "gluelib"
-    shutil.rmtree(d, ignore_errors=True)
-    d.mkdir(parents=True)
+    reset_dir(d)
     shutil.copy2(ROOT / "glue_jobs" / "esg_contracts.py", d / "esg_contracts.py")
     print("staged Glue library")
 
@@ -70,7 +102,20 @@ def main() -> None:
     pip(BUILD / "pglayer" / "python", "pg8000>=1.31", "python-dateutil<3")
     print("pg layer ready")
     subprocess.run([sys.executable, str(ROOT / "scripts" / "build_agent_zip.py")], check=True)
+    verify()
     print("all artifacts ready")
+
+
+def verify() -> None:
+    """Never hand CDK an empty package: Lambda rejects it ("Uploaded file must be a non-empty zip")."""
+    problems = [f"lambda-stage/{fn}/handler.py" for fn in PIPELINE if not (BUILD / "lambda-stage" / fn / "handler.py").is_file()]
+    for d in ("docxlayer/python", "layer/python", "pglayer/python", "gluelib"):
+        if not any((BUILD / d).glob("*")):
+            problems.append(f"{d}/ (empty)")
+    if not (BUILD / "agent.zip").is_file():
+        problems.append("agent.zip")
+    if problems:
+        raise SystemExit("Build incomplete, do not deploy: " + ", ".join(problems))
 
 
 if __name__ == "__main__":

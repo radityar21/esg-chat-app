@@ -20,6 +20,9 @@ BUILD = ROOT / "build"
 PKG = BUILD / "agent_pkg"
 OUT = BUILD / "agent.zip"
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from build_all import reset_dir  # noqa: E402  (same OneDrive-safe folder reset)
+
 
 SCRIPT = """#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
@@ -41,8 +44,7 @@ def write_console_scripts() -> None:
     import configparser
 
     bindir = PKG / "bin"
-    shutil.rmtree(bindir, ignore_errors=True)
-    bindir.mkdir()
+    reset_dir(bindir)
     n = 0
     for ep in PKG.glob("*.dist-info/entry_points.txt"):
         cp = configparser.ConfigParser(delimiters=("=",), interpolation=None)
@@ -63,15 +65,14 @@ def write_console_scripts() -> None:
 
 
 def main() -> None:
-    shutil.rmtree(PKG, ignore_errors=True)
-    PKG.mkdir(parents=True)
+    reset_dir(PKG)
     subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--target", str(PKG), "--platform", "manylinux2014_aarch64",
                     "--implementation", "cp", "--python-version", PY, "--only-binary=:all:", "--upgrade", "--no-deps",
                     "-r", str(ROOT / "agentcore" / "requirements.lock.txt")], check=True)
     write_console_scripts()
     shutil.copy2(ROOT / "agentcore" / "app.py", PKG / "app.py")
     shutil.copytree(ROOT / "agentcore" / "orchestrator", PKG / "orchestrator", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    (PKG / "_shared").mkdir()
+    (PKG / "_shared").mkdir(exist_ok=True)
     for f in (ROOT / "lambda" / "_shared").glob("*.py"):
         shutil.copy2(f, PKG / "_shared" / f.name)
     for junk in list(PKG.rglob("__pycache__")) + list(PKG.glob("*.dist-info/RECORD")):
