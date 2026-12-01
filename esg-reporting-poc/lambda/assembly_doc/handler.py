@@ -185,6 +185,131 @@ except ImportError:  # pragma: no cover
 NOT_SET = "Not set"
 NOT_CAPTURED = "Not yet captured"
 
+try:
+    import review_notes as rv
+except ImportError:  # pragma: no cover
+    from _shared import review_notes as rv  # type: ignore
+try:
+    import report_catalog as _catalog
+except ImportError:  # pragma: no cover
+    try:
+        from _shared import report_catalog as _catalog  # type: ignore
+    except ImportError:
+        _catalog = None
+
+# Per invocation: sections that could not be generated, repair notes from the AgentCore loop, report language
+_EXCLUDED: list = []
+_REPAIR_NOTES: dict = {}
+_LANG: str = "en"
+
+
+def _tid_of(section_data: dict) -> str:
+    tid = str(section_data.get("template_id") or "")
+    if tid:
+        return tid
+    sid = str(section_data.get("section_id") or "").lower()
+    return sid
+
+
+def _label_for(tid: str) -> str:
+    base = tid[:-8] if tid.endswith("_unified") else tid
+    if _catalog is not None:
+        meta = getattr(_catalog, "SECTIONS", {}).get(tid) or getattr(_catalog, "SECTIONS", {}).get(base)
+        if meta and meta.get("label"):
+            return meta["label"]
+    return base.replace("_", " ").title()
+
+
+def _note_for(section_data: dict) -> dict | None:
+    tid = _tid_of(section_data)
+    return _REPAIR_NOTES.get(tid) or next((v for k, v in _REPAIR_NOTES.items() if k and k in tid), None)
+
+
+def _boxed(doc: Document, title: str, lines: list[str], bg: str = "FFEBEE") -> None:
+    table = doc.add_table(rows=1, cols=1)
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    cell = table.rows[0].cells[0]
+    _set_cell_shading(cell, bg)
+    p = cell.paragraphs[0]
+    r = p.add_run(f"⚠ {title}")
+    r.font.size = Pt(9)
+    r.font.bold = True
+    r.font.color.rgb = COLORS["negative"]
+    for line in lines:
+        if line:
+            q = cell.add_paragraph()
+            rr = q.add_run(line)
+            rr.font.size = Pt(9)
+    doc.add_paragraph()
+
+
+def _add_review_callout(doc: Document, section_data: dict) -> None:
+    """Red box under the heading of a section that was included despite failing validation."""
+    a = rv.assess(section_data)
+    if a["state"] != "review":
+        return
+    lines = [rv.t(_LANG, "box_intro")]
+    rs = rv.reasons(_LANG, a.get("rules") or [])
+    if rs:
+        lines.append("• " + "; ".join(rs) + ".")
+    if a.get("values"):
+        lines.append(f"• {rv.t(_LANG, 'values')}: {rv.fmt_values(a['values'])}")
+    tried, stopped = rv.repair_line(_LANG, _note_for(section_data))
+    if tried:
+        lines.append(f"• {rv.t(_LANG, 'tried')}: {tried}.")
+    if stopped:
+        lines.append(f"• {rv.t(_LANG, 'stopped')}: {stopped}.")
+    _boxed(doc, rv.t(_LANG, "box_title"), lines)
+
+
+def _add_missing_section(doc: Document, tid: str, level: int = 2) -> None:
+    h = doc.add_heading(_label_for(tid), level=level)
+    _style_heading(h, level=level)
+    _boxed(doc, rv.t(_LANG, "missing_title"), [rv.t(_LANG, "missing_body")])
+
+
+def _excluded_ids() -> list[str]:
+    return [str(e.get("template_id") or e.get("section_id") or "") for e in _EXCLUDED if (e.get("template_id") or e.get("section_id"))]
+
+
+def _add_review_appendix(doc: Document, sections: list[dict]) -> None:
+    """Appendix listing the review status of every section (included and not generated)."""
+    rows = []
+    for sd in sections:
+        content = _load_section_content(sd) or {}
+        a = rv.assess(sd)
+        status = {"ok": rv.t(_LANG, "st_ok"), "warn": rv.t(_LANG, "st_warn"), "review": rv.t(_LANG, "st_review")}[a["state"]]
+        detail = "; ".join(rv.reasons(_LANG, a.get("rules") or [])) if a["state"] == "review" else rv.t(_LANG, "none")
+        if a["state"] == "review" and a.get("values"):
+            detail += f" ({rv.fmt_values(a['values'], 5)})"
+        tried, stopped = rv.repair_line(_LANG, _note_for(sd))
+        repair = "; ".join(x for x in (tried, stopped) if x) or rv.t(_LANG, "none")
+        rows.append([str(content.get("title") or _label_for(_tid_of(sd))), status, detail, repair])
+    for tid in _excluded_ids():
+        tried, stopped = rv.repair_line(_LANG, _REPAIR_NOTES.get(tid))
+        rows.append([_label_for(tid), rv.t(_LANG, "st_missing"), rv.t(_LANG, "missing_body"),
+                     "; ".join(x for x in (tried, stopped) if x) or rv.t(_LANG, "none")])
+    if not rows:
+        return
+    doc.add_page_break()
+    h = doc.add_heading(rv.t(_LANG, "appendix"), level=1)
+    _style_heading(h, level=1)
+    p = doc.add_paragraph(rv.t(_LANG, "appendix_intro"))
+    _apply_paragraph_format(p)
+    _add_esg_table(doc, {"caption": rv.t(_LANG, "appendix"), "headers": TEXT_HEADERS(_LANG), "rows": rows})
+
+
+def TEXT_HEADERS(lang: str) -> list[str]:  # noqa: N802 - small accessor kept next to its only caller
+    return list(rv.TEXT[rv.lang_of(lang)]["headers"])
+
+
+def _detect_lang(sections: list[dict]) -> str:
+    for sd in sections:
+        content = _load_section_content(sd)
+        if content:
+            return rv.lang_of((content.get("metadata") or {}).get("language"))
+    return "en"
+
 
 def _derived() -> dict:
     d = _DATA_INPUT.get("derived_metrics")
@@ -379,8 +504,10 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     logger.info(f"AssemblyDocFn invoked: {len(event.get('sections', []))} sections")
 
-    global _DATA_INPUT
+    global _DATA_INPUT, _EXCLUDED, _REPAIR_NOTES, _LANG
     _DATA_INPUT = event.get("data_input") if isinstance(event.get("data_input"), dict) else {}
+    _EXCLUDED = [e for e in (event.get("excluded_sections") or []) if isinstance(e, dict)]
+    _REPAIR_NOTES = event.get("review_notes") if isinstance(event.get("review_notes"), dict) else {}
     if not _DATA_INPUT:
         logger.warning("No data_input in the event: KPI cards fall back to the model output and data tables show 'Not yet captured'")
 
@@ -397,6 +524,10 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     order = SECTION_ORDER.get(framework, SECTION_ORDER["MULTI_FRAMEWORK"])
     sections = _sort_sections(sections, order)
+    _LANG = _detect_lang(sections)
+    # a section that was excluded but later regenerated by the repair loop is not "missing"
+    present = {_tid_of(s) for s in sections}
+    _EXCLUDED = [e for e in _EXCLUDED if str(e.get("template_id") or e.get("section_id") or "") not in present]
 
     doc = Document()
     for section in doc.sections:
@@ -441,6 +572,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             if content:
                 doc.add_page_break()
                 sections_assembled += _render_executive_summary_2tier(doc, content, summary_data)
+        elif any("summary" in x for x in _excluded_ids()):
+            doc.add_page_break()
+            _add_missing_section(doc, "summary", level=1)
 
         for structure_item in DOCUMENT_STRUCTURE_UNIFIED:
             if structure_item["type"] == "heading1":
@@ -458,8 +592,11 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                             title = content.get("title", section_data.get("section_id", "Untitled"))
                             sub_heading = doc.add_heading(title, level=2)
                             _style_heading(sub_heading, level=2)
+                            _add_review_callout(doc, section_data)
                             _render_section_content(doc, content, section_data)
                             sections_assembled += 1
+                    elif sec_id in _excluded_ids():
+                        _add_missing_section(doc, sec_id, level=2)
             # Memory cleanup every few sections
             if sections_assembled % 3 == 0:
                 gc.collect()
@@ -489,8 +626,11 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                                 title = content.get("title", section_data.get("section_id", "Untitled"))
                                 sub_heading = doc.add_heading(title, level=2)
                                 _style_heading(sub_heading, level=2)
+                                _add_review_callout(doc, section_data)
                                 _render_section_content(doc, content, section_data)
                                 sections_assembled += 1
+                        elif sec_id in _excluded_ids():
+                            _add_missing_section(doc, sec_id, level=2)
         else:
             for section_data in sections:
                 if "summary" in str(section_data.get("section_id", "")).lower():
@@ -504,9 +644,22 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 title = content.get("title", section_data.get("section_id", "Untitled"))
                 heading = doc.add_heading(title, level=1)
                 _style_heading(heading, level=1)
+                _add_review_callout(doc, section_data)
                 _render_section_content(doc, content, section_data)
                 sections_assembled += 1
+            for tid in _excluded_ids():
+                _add_missing_section(doc, tid, level=1)
 
+    if not is_unified and legacy_structure:
+        # excluded sections that the legacy layout has no slot for
+        slots = {i for item in legacy_structure if item["type"] == "sections" for i in item["ids"]}
+        for tid in _excluded_ids():
+            if tid not in slots and "summary" not in tid:
+                _add_missing_section(doc, tid, level=1)
+    if not is_unified and not summary_data and any("summary" in x for x in _excluded_ids()):
+        _add_missing_section(doc, "summary", level=1)
+
+    _add_review_appendix(doc, sections)
     _add_appendices(doc, sections, framework, reporting_year, bank_id)
 
     # Document properties
@@ -601,6 +754,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
     # === TIER 0: Visual Dashboard (full-page infographic) ===
     heading = doc.add_heading("Executive Summary", level=1)
     _style_heading(heading, level=1)
+    _add_review_callout(doc, section_data)
 
     if ENABLE_INFOGRAPHIC_PAGE:
         infographic_rendered = _render_exec_infographic(doc, content)
@@ -2309,6 +2463,20 @@ def _generate_executive_pptx(
 
     if prs is None:
         return ""
+
+    # One line on the first slide: how many sections still need a human review (same rule as the DOCX notes)
+    try:
+        slide = prs.slides[0]
+        line = rv.pptx_line(_LANG, sections, _EXCLUDED)
+        needs = not line == rv.t(_LANG, "pptx_ok")
+        tb = slide.shapes.add_textbox(PptxInches(0.3), prs.slide_height - PptxInches(0.42), prs.slide_width - PptxInches(0.6), PptxInches(0.3))
+        para = tb.text_frame.paragraphs[0]
+        para.text = ("⚠ " if needs else "✓ ") + line
+        para.font.size = PptxPt(9)
+        para.font.bold = needs
+        para.font.color.rgb = PptxColor(0xC6, 0x28, 0x28) if needs else PptxColor(0x2E, 0x7D, 0x32)
+    except Exception as exc:  # noqa: BLE001 - the note must never stop the deck
+        logger.warning(f"PPTX review line skipped: {exc}")
 
     prs.save(pptx_tmp_path)
     s3_client.upload_file(

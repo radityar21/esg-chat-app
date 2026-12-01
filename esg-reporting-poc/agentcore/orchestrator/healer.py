@@ -416,12 +416,29 @@ class SelfHealingSupervisor(DataSyncMixin):
             if tid not in seen:
                 sections.append(e)
         self.ledger.event(arn, doc, "reassembling", f"Re-assembling the report with {len(sections)} sections.")
+        have = {str(e.get("template_id") or e.get("section_id")) for e in sections}
+        excluded = [{"template_id": t["template_id"], "section_id": t["template_id"], "framework": t.get("framework"), "status": "ERROR"}
+                    for t in inp.get("section_templates", []) if t.get("template_id") not in have]
         res = self.aws.lambda_invoke(self.s.assembly_function, {
             "sections": sections, "output_bucket": inp.get("output_bucket", self.s.output_bucket), "reporting_year": inp["reporting_year"],
             "bank_id": inp.get("bank_id", self.s.bank_id), "framework": inp.get("framework", "MULTI_FRAMEWORK"),
-            "execution_id": arn, "generation_timestamp": iso(self.aws.now()), "data_input": metrics})
+            "execution_id": arn, "generation_timestamp": iso(self.aws.now()), "data_input": metrics,
+            "excluded_sections": excluded, "review_notes": self._review_notes(doc)})
         self.ledger.event(arn, doc, "reassembled", "A corrected report was assembled.", s3_path=res.get("s3_path"))
         return res
+
+    @staticmethod
+    def _review_notes(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """What the repair loop tried per section, in plain words, for the review notes printed in the report."""
+        out: dict[str, dict[str, Any]] = {}
+        for tid, sec in (doc.get("sections") or {}).items():
+            history = sec.get("strategies") or []
+            if not history and not sec.get("stop_reason"):
+                continue
+            tried = [STRATEGIES.get(h.get("strategy"), {}).get("label", h.get("strategy")) for h in history if h.get("strategy")]
+            out[tid] = {"status": sec.get("status"), "attempts": sec.get("attempts"), "tried": tried,
+                        "stop_reason": sec.get("stop_reason") if sec.get("status") != "healed" else ""}
+        return out
 
     def _download_info(self, assembly: dict[str, Any] | None) -> dict[str, Any]:
         path = (assembly or {}).get("s3_path", "")

@@ -41,8 +41,16 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         if s.get("status") in ("INCLUDED", "INCLUDED_WITH_WARNINGS")
     ]
 
+    # Sections that could not be generated: assembly still prints their heading with a "not generated" note
+    excluded = [
+        {"section_id": s.get("section_id"), "template_id": s.get("template_id") or s.get("section_id"),
+         "framework": s.get("framework"), "status": s.get("status"), "error": str(s.get("error") or "")[:300]}
+        for s in sections if s not in included
+    ]
+
     return {
         "included": included,
+        "excluded": excluded,
         "excluded_count": len(sections) - len(included),
         "total_count": len(sections),
         "included_count": len(included),

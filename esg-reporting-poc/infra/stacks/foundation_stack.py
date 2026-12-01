@@ -103,7 +103,9 @@ class EsgFoundationStack(Stack):
             env = {}
             if folder == "section_gen":
                 env = {"USAGE_TABLE": "esg-llm-usage", "MODEL_ROUTING_PROFILE": routing_profile, "USAGE_TTL_DAYS": "14",
-                       "PII_TOKEN_SECRET_ARN": pii_secret.secret_name, "PII_REQUIRE_SECRET": "1"}
+                       "PII_TOKEN_SECRET_ARN": pii_secret.secret_name, "PII_REQUIRE_SECRET": "1",
+                       # published masking policy (governance/masking-policy/live.json); drafts are never read
+                       "MASKING_POLICY_BUCKET": output.bucket_name}
             if folder == "validation":
                 env = {"VALIDATOR_CALIBRATION": "on"}
             fns[name] = _lambda.Function(self, f"Fn{folder}", function_name=name, runtime=_lambda.Runtime.PYTHON_3_12, architecture=_lambda.Architecture.X86_64,

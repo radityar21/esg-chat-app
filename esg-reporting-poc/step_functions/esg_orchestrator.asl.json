@@ -516,7 +516,8 @@
         "framework.$": "$.validation.validated_input.framework",
         "execution_id.$": "$$.Execution.Id",
         "generation_timestamp.$": "$$.State.EnteredTime",
-        "data_input.$": "$.athena_query_result"
+        "data_input.$": "$.athena_query_result",
+        "excluded_sections.$": "$.filtered_sections.excluded"
       },
       "ResultPath": "$.assembly_result",
       "Next": "NotifyCompletion",
