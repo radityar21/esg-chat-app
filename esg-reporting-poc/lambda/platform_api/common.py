@@ -41,7 +41,10 @@ def client(name: str) -> Any:
         import boto3
         from botocore.config import Config
 
-        _clients[name] = boto3.client(name, region_name=REGION, config=Config(retries={"max_attempts": 3, "mode": "standard"}, read_timeout=60))
+        cfg = Config(retries={"max_attempts": 3, "mode": "standard"}, read_timeout=60,
+                     # presigned links to SSE-KMS objects (the reports) must use SigV4, otherwise S3 rejects the download
+                     signature_version="s3v4" if name == "s3" else None)
+        _clients[name] = boto3.client(name, region_name=REGION, config=cfg)
     return _clients[name]
 
 
