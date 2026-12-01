@@ -16,10 +16,29 @@ EXEC_ID_RE = re.compile(r"^[A-Za-z0-9_\-:.]{1,120}$")
 MAX_PROMPT = 4000
 
 
+# The worker Lambda runs up to WORKER_TIMEOUT_S; the AgentCore call may use almost all of it.
+WORKER_TIMEOUT_S = int(os.environ.get("CHAT_WORKER_TIMEOUT_S", "600"))
+_agent_client: Any = None
+
+
+def _agentcore() -> Any:
+    """AgentCore client for chat turns: long read timeout and NO automatic retry. The shared client times out after 60 s and
+    retries, which re-ran the same prompt on the agent up to three times for long analyses."""
+    global _agent_client
+    if _agent_client is None:
+        import boto3
+        from botocore.config import Config
+
+        _agent_client = boto3.client("bedrock-agentcore", region_name=common.REGION,
+                                     config=Config(read_timeout=max(60, WORKER_TIMEOUT_S - 30), connect_timeout=10,
+                                                   retries={"total_max_attempts": 1, "mode": "standard"}))
+    return _agent_client
+
+
 def _runtime(payload: dict[str, Any], session_id: str, timeout_note: str = "") -> dict[str, Any]:
     if not RUNTIME_ARN:
         raise RuntimeError("AGENTCORE_RUNTIME_ARN is not configured")
-    resp = common.client("bedrock-agentcore").invoke_agent_runtime(
+    resp = _agentcore().invoke_agent_runtime(
         agentRuntimeArn=RUNTIME_ARN, runtimeSessionId=session_id, payload=json.dumps(payload).encode(), contentType="application/json", accept="application/json")
     raw = resp["response"].read()
     try:
@@ -110,8 +129,10 @@ def chat_worker(event: dict[str, Any], jobs: Any = None, runtime: Any = None) ->
         import logging
 
         logging.getLogger().exception("chat worker failed")
+        name = type(exc).__name__
+        error = "Timeout" if "Timeout" in name or "timed out" in str(exc).lower() else name
         table.update_item(Key={"job_id": job_id}, UpdateExpression="SET #s = :s, #e = :e", ExpressionAttributeNames={"#s": "status", "#e": "error"},
-                          ExpressionAttributeValues={":s": "failed", ":e": f"{type(exc).__name__}"})
+                          ExpressionAttributeValues={":s": "failed", ":e": error})
         return {"ok": False}
 
 
@@ -122,6 +143,9 @@ def chat_status(job_id: str, user: str, is_admin: bool = False, jobs: Any = None
     if not item or (item["user"] != user and not is_admin):
         return {"found": False}
     out: dict[str, Any] = {"found": True, "status": item["status"]}
+    # A worker that was stopped by the Lambda timeout cannot record its failure: report it instead of "running" forever
+    if item["status"] in ("queued", "running") and int(time.time()) - int(item.get("created_at") or 0) > WORKER_TIMEOUT_S + 90:
+        return {"found": True, "status": "failed", "error": "Timeout"}
     if item["status"] == "done":
         out["result"] = json.loads(item["result"])
     if item["status"] == "failed":

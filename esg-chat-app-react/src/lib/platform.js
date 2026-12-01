@@ -87,15 +87,45 @@ export async function askAgent(prompt, sessionId, opts = {}) {
   return waitAgent(job.job_id, opts)
 }
 
-/** Poll a queued chat turn until it has an answer. Safe to call again after a page change (resume). */
-export async function waitAgent(jobId, { maxWaitMs = 300000 } = {}) {
+/** Raised when the browser lost the connection while the turn keeps running on the server: the answer can be picked up later. */
+export class ConnectionLostError extends Error {
+  constructor(jobId) {
+    super('Connection lost while waiting for the answer. The agent keeps working on the server; press "Check again" or reopen this chat in a moment.')
+    this.name = 'ConnectionLostError'
+    this.jobId = jobId
+    this.resumable = true
+  }
+}
+
+const isAuthError = (e) => ['Signed out', 'Session expired'].includes(e?.message)
+
+/**
+ * Poll a queued chat turn until it has an answer. Safe to call again after a page change (resume).
+ * A single failed status check (network blip, laptop sleep, a slow response, a 5xx) does not end the wait: the turn keeps
+ * running server-side, so polling continues and only gives up after `tolerateMs` of consecutive failures.
+ */
+export async function waitAgent(jobId, { maxWaitMs = 660000, tolerateMs = 30000 } = {}) {
   const t0 = Date.now()
+  let failingSince = null
   while (Date.now() - t0 < maxWaitMs) {
-    await sleep(2000)
-    const s = await api(`/agent/chat/${jobId}`)
+    await sleep(failingSince ? 4000 : 2000)
+    let s
+    try {
+      s = await api(`/agent/chat/${jobId}`, { timeout: 15000 })
+      failingSince = null
+    } catch (e) {
+      if (isAuthError(e)) throw e
+      failingSince = failingSince || Date.now()
+      if (Date.now() - failingSince >= tolerateMs) throw new ConnectionLostError(jobId)
+      continue
+    }
     if (s.found === false) throw new Error('The request was lost. Please ask again.')
     if (s.status === 'done') return s.result
-    if (s.status === 'failed') throw new Error('The agent could not answer. Please try again.')
+    if (s.status === 'failed') {
+      throw new Error(s.error === 'Timeout'
+        ? 'The agent ran out of time for this request. Try a narrower question, or ask again.'
+        : 'The agent could not answer. Please try again.')
+    }
   }
   throw new Error('The agent is taking longer than expected. Check the Agent activity panel.')
 }

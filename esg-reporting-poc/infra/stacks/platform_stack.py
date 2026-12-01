@@ -127,7 +127,7 @@ class EsgPlatformStack(Stack):
         env = {
             "OUTPUT_BUCKET": output_bucket, "BANK_ID": "GENERIC_FI_001", "COMPANY_NAME": company_name, "BASE_YEAR": "2023", "AWS_ACCOUNT_ID": acct,
             "USAGE_TABLE": usage.table_name, "MODEL_ROUTING_PROFILE": routing_profile, "ALLOWED_ORIGIN": origins[0],
-            "ATHENA_WORKGROUP": "esg-reporting-workgroup", "CHAT_JOBS_TABLE": jobs.table_name, "CONVERSATIONS_TABLE": convs.table_name, "USER_POOL_ID": pool.user_pool_id, "CONVERSATION_TTL_DAYS": "14", "USAGE_TTL_DAYS": "14", "JOB_TTL_DAYS": "14",
+            "ATHENA_WORKGROUP": "esg-reporting-workgroup", "CHAT_JOBS_TABLE": jobs.table_name, "CHAT_WORKER_TIMEOUT_S": "600", "CONVERSATIONS_TABLE": convs.table_name, "USER_POOL_ID": pool.user_pool_id, "CONVERSATION_TTL_DAYS": "14", "USAGE_TTL_DAYS": "14", "JOB_TTL_DAYS": "14",
             "PII_TOKEN_SECRET_ARN": pii_secret.secret_name, "PII_REQUIRE_SECRET": "1",
             "PII_GUARDRAIL_ID": guardrail.attr_guardrail_id, "PII_GUARDRAIL_VERSION": guardrail_version.attr_version,
             "MASKING_POLICY_BUCKET": output_bucket,
@@ -136,7 +136,9 @@ class EsgPlatformStack(Stack):
             self, "PlatformFn", function_name=PLATFORM_FN_NAME, runtime=_lambda.Runtime.PYTHON_3_12, handler="platform_api.handler.lambda_handler",
             code=_lambda.Code.from_asset(str(POC / "lambda"), ignore_mode=IgnoreMode.GIT,
                                          exclude=["/*", "!/_shared", "!/platform_api", "__pycache__", "*.pyc"]),
-            timeout=Duration.seconds(300), memory_size=512, environment=env, layers=layers, log_retention=two_weeks, tracing=_lambda.Tracing.ACTIVE,
+            # 600 s: a chat turn runs in an asynchronous self-invocation and may take several minutes (CHAT_WORKER_TIMEOUT_S).
+            # retry_attempts=0: Lambda must not re-run a timed-out chat turn (that re-ran the same prompt on the agent).
+            timeout=Duration.seconds(600), retry_attempts=0, memory_size=512, environment=env, layers=layers, log_retention=two_weeks, tracing=_lambda.Tracing.ACTIVE,
             description="ESG platform API: compliance, GHG inventory, portfolio, scenarios, governance, FinOps")
         usage.grant_read_write_data(platform_fn)  # read for FinOps, write for the regulatory classifier's own metering
         jobs.grant_read_write_data(platform_fn)

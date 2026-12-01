@@ -142,21 +142,47 @@ export default function Chat({ seed, onSeedUsed }) {
         data = await sendChat(userMsg, sid)
       }
       handleReply(data)
+      setPending(null)
     } catch (e) {
-      setMessages(prev => [...prev, { role: 'system', type: 'error', text: `Connection error: ${e.message}` }])
+      showWaitError(e)
     }
-    setPending(null)
     setLoading(false)
   }
 
-  // A turn that was still running when the user left the page: pick up its answer.
+  // Connection lost: keep the job id, the answer is still being prepared and can be picked up later.
+  function showWaitError(e) {
+    if (e?.resumable) {
+      setMessages(prev => [...prev, { role: 'system', type: 'error', text: e.message, resumeJobId: e.jobId }])
+    } else {
+      setPending(null)
+      setMessages(prev => [...prev, { role: 'system', type: 'error', text: `Connection error: ${e.message}` }])
+    }
+  }
+
+  async function resume(jobId) {
+    if (!jobId || loading) return
+    setMessages(prev => prev.filter(m => m.resumeJobId !== jobId))
+    setPending({ jobId }); setLoading(true)
+    try {
+      handleReply(await waitAgent(jobId))
+      setPending(null)
+    } catch (e) {
+      showWaitError(e)
+    }
+    setLoading(false)
+  }
+
+  // A turn that was still running when the user left the page (or lost the connection): pick up its answer.
   useEffect(() => {
     if (!platformEnabled || !saved.pending?.jobId) return undefined
     let stop = false
-    waitAgent(saved.pending.jobId)
-      .then((data) => { if (!stop) handleReply(data) })
-      .catch((e) => { if (!stop) setMessages(prev => [...prev, { role: 'system', type: 'error', text: `Connection error: ${e.message}` }]) })
-      .finally(() => { if (!stop) { setPending(null); setLoading(false) } })
+    const jobId = saved.pending.jobId
+    setMessages(prev => prev.filter(m => m.resumeJobId !== jobId))
+    setLoading(true)
+    waitAgent(jobId)
+      .then((data) => { if (!stop) { handleReply(data); setPending(null) } })
+      .catch((e) => { if (!stop) showWaitError(e) })
+      .finally(() => { if (!stop) setLoading(false) })
     return () => { stop = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -264,7 +290,7 @@ export default function Chat({ seed, onSeedUsed }) {
           </div>
         )}
 
-        {messages.map((msg, i) => <MessageBubble key={i} message={msg} />)}
+        {messages.map((msg, i) => <MessageBubble key={i} message={msg} onResume={resume} />)}
 
         {loading && (
           <div className="flex items-start gap-3">
@@ -385,7 +411,7 @@ function parseInlineMarkdown(text) {
 }
 
 // ─── Message Bubble ──────────────────────────────────────────────────────────
-function MessageBubble({ message }) {
+function MessageBubble({ message, onResume }) {
   const { isDark } = useTheme()
   const { role, text, type, download_url, download_url_pptx } = message
 
@@ -439,6 +465,11 @@ function MessageBubble({ message }) {
           </div>
           <div className="glass-card px-4 py-3 rounded-2xl rounded-tl-md border-esg-red/20 max-w-[70%]">
             <p className="text-sm text-esg-red/90 whitespace-pre-wrap">{text}</p>
+            {message.resumeJobId && onResume && (
+              <button onClick={() => onResume(message.resumeJobId)} className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-blue/10 text-accent-blue text-xs font-medium hover:bg-accent-blue/20 border border-accent-blue/20">
+                Check again
+              </button>
+            )}
           </div>
         </div>
       )
