@@ -49,7 +49,7 @@ export default function GhgAccounting({ onNavigate }) {
             <Stat icon={Flame} label="Scope 1" value={l.totals.s1} sub={delta(l.change_pct?.s1)} tone="red" />
             <Stat icon={Zap} label="Scope 2 · market" value={l.totals.s2_market} sub={`Location-based ${t(l.totals.s2_location)} t`} tone="blue" />
             <Stat icon={Plane} label="Scope 3 · operations" value={l.totals.s3} sub="Cat. 1, 5, 6, 7" tone="purple" />
-            <Stat icon={Sigma} label="Total (market)" value={l.totals.total_market} sub={delta(l.change_pct?.total_market)} tone="teal" />
+            <Stat icon={Sigma} label="Total (market)" value={l.totals.total_market} sub={`Scope 1 + 2 + 3 ops; excludes financed emissions${l.change_pct?.total_market != null ? ` · ${delta(l.change_pct.total_market)}` : ''}`} tone="teal" />
             <Stat icon={Scale} label="Intensity" value={l.intensity.per_fte || 0} decimals={2} suffix=" t/FTE" sub={`${t(l.intensity.per_m2_kg, 1)} kgCO2e per m² (Scope 1+2)`} tone="amber" />
           </div>
 

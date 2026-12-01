@@ -83,8 +83,10 @@ def build_inventory(year: int, q: Callable[..., list[dict[str, Any]]] | None = N
 
     rows: list[dict[str, Any]] = [
         {"k": "s1", "label": "Scope 1 · Direct emissions", "group": "Scope 1", "v": cur.get("scope1_tco2e"), "base": base.get("scope1_tco2e"), "inc": True},
-        {"k": "s2", "label": "Scope 2 · Purchased electricity (location-based)", "group": "Scope 2", "v": cur.get("scope2_location_tco2e"),
-         "base": base.get("scope2_location_tco2e"), "inc": True, "market": cur.get("scope2_market_tco2e")},
+        # market-based in the total, like the ETL (REQ-ETL-25) and the report; location-based kept for dual reporting
+        {"k": "s2", "label": "Scope 2 · Purchased electricity (market-based)", "group": "Scope 2", "v": cur.get("scope2_market_tco2e"),
+         "base": base.get("scope2_market_tco2e"), "inc": True, "market": cur.get("scope2_market_tco2e"),
+         "location": cur.get("scope2_location_tco2e"), "base_location": base.get("scope2_location_tco2e")},
     ]
     for k, label in SCOPE3_OPERATIONAL_CATEGORIES.items():
         have = bool(op and k in op)

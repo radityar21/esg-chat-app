@@ -68,7 +68,7 @@ RESULT_PREFIX: str = "athena-results"
 RESULT_REUSE_ENABLED: bool = True
 RESULT_REUSE_MAX_AGE_MINUTES: int = 60
 
-# Lambda timeout = 60s, so poll max = 50s (leave 10s buffer)
+# Lambda timeout = 120s; one query may poll at most 50s
 POLL_MAX_SECONDS: int = 50
 POLL_INTERVAL_SECONDS: int = 2
 
@@ -176,6 +176,32 @@ WHERE reporting_year IN (?, ?)
 ORDER BY reporting_year DESC
 """
 
+# Query 6: totals over ALL sectors and ALL Scope 1 facilities (queries 2 and 4 list only the top 10), so the model
+# never has to sum or estimate "other sectors" / "all facilities" itself.
+QUERY_PORTFOLIO_TOTALS: str = """
+SELECT s.sector_count, s.financed_emissions_gross_tco2e, s.financed_emissions_weighted_tco2e, s.total_outstanding_idr_trillion,
+       f.facility_count, f.scope1_tco2e, f.total_natgas_gj, f.total_diesel_liters
+FROM (SELECT COUNT(*) AS sector_count,
+             SUM(financed_emissions_gross_tco2e) AS financed_emissions_gross_tco2e,
+             SUM(financed_emissions_weighted_tco2e) AS financed_emissions_weighted_tco2e,
+             SUM(total_outstanding_idr_trillion) AS total_outstanding_idr_trillion
+      FROM esg_aggregated.pcaf_by_sector WHERE reporting_year = ?) s
+CROSS JOIN
+     (SELECT COUNT(*) AS facility_count, SUM(scope1_tco2e) AS scope1_tco2e,
+             SUM(total_natgas_gj) AS total_natgas_gj, SUM(total_diesel_liters) AS total_diesel_liters
+      FROM esg_aggregated.scope1_by_facility WHERE reporting_year = ?) f
+"""
+
+# Query 7: electricity, RECs and the grid emission factors the Scope 2 ETL actually applied
+QUERY_SCOPE2_FACTORS: str = """
+SELECT grid_region, grid_ef_applied, COUNT(*) AS facility_count,
+       SUM(total_consumption_mwh) AS total_consumption_mwh, SUM(rec_mwh_applied) AS rec_mwh_applied
+FROM esg_curated.ghg_scope2
+WHERE reporting_year = ?
+GROUP BY grid_region, grid_ef_applied
+ORDER BY grid_region, grid_ef_applied
+"""
+
 
 def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """Execute all required Athena queries and return complete DATA INPUT.
@@ -264,12 +290,34 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     hr_metrics_raw = _parse_multi_rows(hr_result["rows"])
     hr_metrics = _build_hr_metrics(hr_metrics_raw, reporting_year)
 
+    # Queries 6-7 add totals for the derived metrics. Non-blocking: without them the derived block is smaller.
+    extra_ids: list[str] = []
+    extra_scanned = 0
+    portfolio_totals: dict[str, Any] = {}
+    scope2_factors: list[dict[str, Any]] = []
+    try:
+        r6 = _execute_prepared_query("portfolio_totals_query", QUERY_PORTFOLIO_TOTALS,
+                                     [str(reporting_year), str(reporting_year)], execution_id_short)
+        portfolio_totals = _parse_single_row(r6["rows"])
+        extra_ids.append(r6["execution_id"])
+        extra_scanned += r6["data_scanned_bytes"]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"portfolio totals skipped: {exc}")
+    try:
+        r7 = _execute_prepared_query("scope2_factor_query", QUERY_SCOPE2_FACTORS, [str(reporting_year)], execution_id_short)
+        scope2_factors = _parse_multi_rows(r7["rows"])
+        extra_ids.append(r7["execution_id"])
+        extra_scanned += r7["data_scanned_bytes"]
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"scope 2 factors skipped: {exc}")
+
     total_scanned = (
         ghg_result["data_scanned_bytes"]
         + pcaf_result["data_scanned_bytes"]
         + prior_year_result["data_scanned_bytes"]
         + facility_result["data_scanned_bytes"]
         + hr_result["data_scanned_bytes"]
+        + extra_scanned
     )
 
     response = {
@@ -286,9 +334,33 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             prior_year_result["execution_id"],
             facility_result["execution_id"],
             hr_result["execution_id"],
+            *extra_ids,
         ],
         "total_data_scanned_bytes": total_scanned,
     }
+
+    # Every total, share and YoY change the sections need, computed once here (the model must not calculate).
+    try:
+        from report_metrics import FIELD_GUIDE, build_derived
+
+        energy = {
+            "total_consumption_mwh": sum(r.get("total_consumption_mwh") or 0 for r in scope2_factors) if scope2_factors else None,
+            "rec_mwh_applied": sum(r.get("rec_mwh_applied") or 0 for r in scope2_factors) if scope2_factors else None,
+            "facility_count": sum(r.get("facility_count") or 0 for r in scope2_factors) if scope2_factors else None,
+        }
+        response["derived_metrics"] = build_derived(
+            ghg_summary, prior_year_summary,
+            sector_totals={k: portfolio_totals.get(k) for k in ("sector_count", "financed_emissions_gross_tco2e",
+                                                                "financed_emissions_weighted_tco2e", "total_outstanding_idr_trillion")} if portfolio_totals else None,
+            pcaf_sectors=pcaf_sectors,
+            facility_totals={k: portfolio_totals.get(k) for k in ("facility_count", "scope1_tco2e", "total_natgas_gj", "total_diesel_liters")} if portfolio_totals else None,
+            scope1_facilities=scope1_facilities,
+            energy=energy if scope2_factors else None,
+            grid_factors=scope2_factors or None,
+        )
+        response["field_guide"] = FIELD_GUIDE
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"derived metrics skipped: {exc}")
 
     # Climate scenario analysis (PSPK 2 / IFRS S2 para 22): computed here so the numbers are part of DATA INPUT
     # and therefore verifiable by the validation Lambda. Non-blocking: a failure must not stop the report.

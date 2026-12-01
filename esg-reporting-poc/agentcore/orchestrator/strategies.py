@@ -118,15 +118,28 @@ def choose(category: str, tried: set[str], memory: dict[str, dict[str, float]], 
 _NUM = re.compile(r"-?\d[\d,]*\.?\d*")
 
 
-def collect_numbers(obj: Any, out: list[str] | None = None, limit: int = 120) -> list[str]:
-    """Every distinct numeric value in the source metrics, as short strings, in document order."""
+PRIORITY_KEYS = ("ghg_summary", "derived_metrics", "prior_year_summary", "hr_metrics")
+
+
+def collect_numbers(obj: Any, out: list[str] | None = None, limit: int = 160) -> list[str]:
+    """Every distinct numeric value in the source metrics, as short strings. The headline blocks (summary, derived
+    totals and YoY, prior year, HR) come first so the cap never cuts them off."""
+    if out is None and isinstance(obj, dict) and any(k in obj for k in PRIORITY_KEYS):
+        out = []
+        for k in PRIORITY_KEYS:
+            if k in obj:
+                collect_numbers(obj[k], out, limit)
+        for k, v in obj.items():
+            if k not in PRIORITY_KEYS:
+                collect_numbers(v, out, limit)
+        return out
     out = [] if out is None else out
     if len(out) >= limit:
         return out
     if isinstance(obj, bool):
         return out
     if isinstance(obj, (int, float)):
-        v = f"{obj:.4f}".rstrip("0").rstrip(".") if isinstance(obj, float) else str(obj)
+        v = f"{obj:.6f}".rstrip("0").rstrip(".") if isinstance(obj, float) else str(obj)
         if v not in out:
             out.append(v)
     elif isinstance(obj, dict):

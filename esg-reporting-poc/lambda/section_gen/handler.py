@@ -458,6 +458,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
 ## ADDITIONAL INSTRUCTIONS
 {_load_insight_instructions(template_key)}
+{_data_rules_block(metrics_json)}
 {_build_correction_block(correction)}
 {_language_block(language)}
 Generate the section for reporting_year={reporting_year}, framework={framework}, section_id={section_id}.
@@ -509,6 +510,7 @@ Return ONLY valid JSON per the output contract.
 
     response_body = json.loads(response["body"].read())
     generated_text: str = response_body["content"][0]["text"]
+    stop_reason: str = str(response_body.get("stop_reason") or "")
     input_tokens: int = response_body["usage"]["input_tokens"]
     output_tokens: int = response_body["usage"]["output_tokens"]
     if _record_usage:
@@ -524,11 +526,16 @@ Return ONLY valid JSON per the output contract.
     try:
         content_json = _extract_json(generated_text)
     except json.JSONDecodeError as e:
-        logger.error(f"JSON parse failed: {str(e)}")
+        truncated = stop_reason == "max_tokens"
+        logger.error(f"JSON parse failed (stop_reason={stop_reason}, output_tokens={output_tokens}): {str(e)}")
         return {
-            "error": "LLM response is not valid JSON",
+            "error": "LLM response was cut off at the output limit" if truncated else "LLM response is not valid JSON",
+            "stop_reason": stop_reason,
+            "truncated": truncated,
             "raw_response": generated_text[:500],
             "section_id": section_id,
+            "model_id": model_id,
+            "token_usage": {"input": input_tokens, "output": output_tokens},
         }
 
     # =========================================================================
@@ -590,6 +597,23 @@ Return ONLY valid JSON per the output contract.
 # KNOWLEDGE BASE RETRIEVAL (REQ-KB-06, REQ-KB-08, REQ-KB-09)
 # =============================================================================
 
+def _data_rules_block(metrics: dict) -> str:
+    """Fixed rules for numbers. They apply to every template, so they live here and not in the S3 templates."""
+    if not isinstance(metrics, dict) or "derived_metrics" not in metrics:
+        return ""
+    return ("\n## NUMBER RULES (apply to every field, including key_metrics, kpi_highlights, insight_box, charts and actions)\n"
+            "- Copy numbers from DATA INPUT. Never add, subtract, multiply, divide, round to new values or estimate. "
+            "If a figure you want is not in DATA INPUT, write that it is not yet captured.\n"
+            "- The total of all scopes is derived_metrics.total_tco2e (Scope 1 + Scope 2 market-based + Scope 3 Cat 15 gross). "
+            "Scope 3 Cat 15 alone is never the total. Use derived_metrics.total_location_based_tco2e only when labelled location-based.\n"
+            "- Year-over-year changes come from derived_metrics.yoy_pct (one value per metric). ghg_summary.yoy_change_pct is the "
+            "change of the TOTAL, not of intensity.\n"
+            "- Shares and totals beyond the top-10 lists come from derived_metrics.sectors, derived_metrics.facilities and derived_metrics.energy.\n"
+            "- avg_pcaf_data_quality is on a scale of 1 (best) to 5 (lowest). Facility data_quality_score is a different 1-4 tier.\n"
+            "- field_guide explains each field; follow it.\n"
+            "- Keep the whole JSON compact (at most about 12 paragraphs, 4 tables and 4 charts) so it is never cut off.\n")
+
+
 def _language_block(language: str) -> str:
     """Language of the narrative. Numbers keep the DATA INPUT format so the numeric validation still matches them."""
     if language != "id":
@@ -620,7 +644,7 @@ def _build_correction_block(correction: dict | None) -> str:
     allowed = correction.get("allowed_values") or []
     if allowed:
         lines.append("- The ONLY numbers you may write are these values from DATA INPUT (copy them exactly, never derive new ones): "
-                     + ", ".join(str(v) for v in allowed[:80]))
+                     + ", ".join(str(v) for v in allowed[:160]))
     if correction.get("minimal"):
         lines.append("- SAFE MODE: write at most 3 short paragraphs. Put every figure in the tables and key_metrics, and do not repeat figures in the narrative text.")
     offending = correction.get("offending_values") or []

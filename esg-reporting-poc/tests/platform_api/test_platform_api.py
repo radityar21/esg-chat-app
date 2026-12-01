@@ -69,13 +69,13 @@ def test_inventory_marks_missing_operational_as_not_measured_not_zero():
     inv = ghg.build_inventory(2024, q=_fake_q(operational=False))
     c1 = next(r for r in inv["part2"] if r["k"] == "c1")
     assert c1["v"] is None and c1["inc"] is False
-    assert inv["totals"]["total"] == 100 + 200 + 1000
+    assert inv["totals"]["total"] == 100 + 180 + 1000  # Scope 2 market-based in the total, like the ETL and the report
 
 
 def test_inventory_includes_operational_when_present():
     inv = ghg.build_inventory(2024, q=_fake_q(operational=True))
     c1 = next(r for r in inv["part2"] if r["k"] == "c1")
-    assert c1["v"] == 50.0 and inv["totals"]["total"] == 1350.0
+    assert c1["v"] == 50.0 and inv["totals"]["total"] == 1330.0
 
 
 def test_inventory_without_summary_raises():

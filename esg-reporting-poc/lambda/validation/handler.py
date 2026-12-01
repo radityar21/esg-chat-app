@@ -105,10 +105,25 @@ URL_PATTERN = re.compile(r"https?://\S+")
 # VAL-PRH-03: "according to [source]" check
 ACCORDING_TO_PATTERN = re.compile(r"according to\s+([^,.]+)", re.IGNORECASE)
 
-# Numeric extraction (REQ-VAL-01)
+# Numeric extraction (REQ-VAL-01). Calibrated: a number is read as a whole token (12480.5, 12,480.5 and the
+# Indonesian 12.480,5 all parse), an optional million scale (M, million, juta) is honoured, and the unit may be
+# written tCO2e or tCO₂e. The old pattern read "22024814.173 tCO2e" as 814.173 and skipped every "tCO₂e".
 NUMERIC_PATTERN = re.compile(
-    r"(\d{1,3}(?:,\d{3})*(?:\.\d+)?)\s*(tCO2e|%|IDR|MWh|GJ|tCO2e/IDR|per FTE|per employee|per IDR billion)"
+    r"(?<![\w.,])(\d+(?:[.,]\d+)*)\s*(?:(million|juta|mn|M)\s*)?"
+    r"(t\s?CO(?:2|₂)-?e|%|MWh|GJ|IDR|per FTE|per employee|per IDR billion)",
+    re.IGNORECASE,
 )
+FACTUAL_ONLY_UNITS = {"%", "idr"}  # in advisory text (proposals, targets) these may be new; emission figures may not
+
+# VAL-NUM-08: anything called the total of all scopes must be derived_metrics.total_tco2e
+TOTAL_PHRASE = re.compile(
+    r"(total[^.;:\n]{0,40}?(scope\s*1\s*\+\s*2\s*\+\s*3|scope\s*1,?\s*2,?\s*(?:and|dan|&)\s*3|all scopes|seluruh scope|ghg emissions|emisi grk)"
+    r"|jumlah emisi grk|total emisi grk|total ghg emissions)",
+    re.IGNORECASE,
+)
+# VAL-NUM-09: the PCAF score is on a 1-5 scale
+PCAF_WRONG_SCALE = re.compile(r"pcaf[^.\n]{0,80}?(out of 4|dari 4|/\s*4(?:\.0)?\b|1\s*[-–]\s*4\b|of 4\.0)|"
+                              r"(out of 4(?:\.0)?|dari 4(?:\.0)?)[^.\n]{0,40}?pcaf", re.IGNORECASE)
 
 
 def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
@@ -241,29 +256,33 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     # =========================================================================
     # PHASE 2: NUMERIC VALIDATION (REQ-VAL-01)
     # =========================================================================
-    all_text = _extract_all_text(section_content)
-    numeric_claims = NUMERIC_PATTERN.findall(all_text)
+    all_text = _extract_all_text(section_content)            # narrative + tables (unchanged scope, for VAL-PRH)
+    factual_text = _extract_factual_text(section_content)    # every reported figure, incl. KPI cards and insight boxes
+    advisory_text = _extract_advisory_text(section_content)  # recommendations, actions, forward-looking text
     allowed_values = _build_allowed_values(source_metrics)
+    gs = _summary_of(source_metrics)
 
     total_checked = 0
     passed = 0
     failures = []
 
-    for value_str, unit in numeric_claims:
-        value = _parse_numeric(value_str)
-        if value is None:
-            continue
-        total_checked += 1
-
-        # REQ-VAL-05: Skip whitelisted values
-        if value in WHITELISTED_VALUES:
-            passed += 1
-            continue
-
-        if _value_in_allowed(value, allowed_values, TOLERANCE_TCO2E):
-            passed += 1
-        else:
-            failures.append({"value": value, "unit": unit, "rule": "VAL-NUM-01"})
+    for text, advisory in ((factual_text, False), (advisory_text, True)):
+        for value_str, scale, unit in NUMERIC_PATTERN.findall(text):
+            parsed = _parse_token(value_str)
+            if parsed is None:
+                continue
+            value, decimals = parsed
+            if advisory and unit.lower() in FACTUAL_ONLY_UNITS:
+                continue  # a proposed target percentage is advice, not a reported figure
+            total_checked += 1
+            # REQ-VAL-05: Skip whitelisted values
+            if not scale and value in WHITELISTED_VALUES:
+                passed += 1
+                continue
+            if _matches(value, decimals, 1e6 if scale else 1.0, allowed_values):
+                passed += 1
+            else:
+                failures.append({"value": value * (1e6 if scale else 1.0), "unit": unit, "rule": "VAL-NUM-01"})
 
     numeric_results["total_claims_checked"] = total_checked
     numeric_results["passed"] = passed
@@ -277,16 +296,16 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         else:
             errors.append({"rule": "VAL-NUM-01", "detail": f"{len(failures)} fabricated/mismatched values"})
 
-    # VAL-NUM-02: Scope 1 component sum
-    s1 = source_metrics.get("scope1_tco2e")
-    s1_n = source_metrics.get("scope1_natgas_tco2e")
-    s1_d = source_metrics.get("scope1_diesel_tco2e")
+    # VAL-NUM-02: Scope 1 component sum (source_metrics is the whole DATA INPUT: the figures live in ghg_summary)
+    s1 = gs.get("scope1_tco2e")
+    s1_n = gs.get("scope1_natgas_tco2e")
+    s1_d = gs.get("scope1_diesel_tco2e")
     if all(v is not None for v in [s1, s1_n, s1_d]):
         if abs(s1 - (s1_n + s1_d)) > TOLERANCE_TCO2E:
             errors.append({"rule": "VAL-NUM-02", "detail": "Source data: natgas + diesel != scope1_tco2e"})
 
     # VAL-NUM-03: Percentage tolerance
-    pct_claims = re.findall(r"(\d+\.\d+)\s*%", all_text)
+    pct_claims = re.findall(r"(?<![\w.,])(\d+\.\d+)\s*%", factual_text)
     for pct_str in pct_claims:
         pct_val = float(pct_str)
         if pct_val in WHITELISTED_VALUES:
@@ -295,32 +314,31 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             if pct_val not in (0.0, 100.0):
                 warnings.append({"rule": "VAL-NUM-03", "detail": f"Percentage {pct_val}% not in source (±{TOLERANCE_PCT})"})
 
-    # VAL-NUM-04: YoY consistency
-    yoy = source_metrics.get("yoy_change_pct")
-    if yoy is not None:
-        yoy_in_text = re.findall(r"(-?\d+\.\d+)\s*%.*(?:year.over.year|YoY|change)", all_text, re.IGNORECASE)
+    # VAL-NUM-04: YoY consistency. A percentage directly followed (same clause) by a YoY keyword must be one of the
+    # pre-computed YoY values. The old check compared every percentage in the text with the total YoY only.
+    yoy_known = _yoy_values(source_metrics)
+    if yoy_known:
+        yoy_in_text = re.findall(r"(?<![\w.,])(-?\d+\.\d+)\s*%[^.;\n]{0,25}?(?:year.over.year|YoY|yoy|dibanding tahun sebelumnya)",
+                                 factual_text, re.IGNORECASE)
         for yoy_str in yoy_in_text:
-            yoy_val = float(yoy_str)
-            if abs(yoy_val - yoy) > TOLERANCE_YOY:
-                errors.append({"rule": "VAL-NUM-04", "detail": f"YoY in text={yoy_val}, source={yoy}"})
+            yoy_val = abs(float(yoy_str))
+            if not any(abs(yoy_val - abs(y)) <= TOLERANCE_YOY for y in yoy_known):
+                errors.append({"rule": "VAL-NUM-04", "detail": f"YoY in text={yoy_val}, not one of the pre-computed YoY values"})
 
     # VAL-NUM-05: Intensity values
-    intensity_rev = source_metrics.get("intensity_tco2e_per_idr_bn")
-    intensity_fte = source_metrics.get("intensity_tco2e_per_fte")
-    intensity_pattern = re.findall(r"(\d+\.\d{4,})\s*(?:tCO2e/IDR|per IDR|per FTE|tCO2e/FTE)", all_text)
+    prior = source_metrics.get("prior_year_summary") if isinstance(source_metrics.get("prior_year_summary"), dict) else {}
+    intensities = [v for v in (gs.get("intensity_tco2e_per_idr_bn"), gs.get("intensity_tco2e_per_fte"),
+                               prior.get("intensity_tco2e_per_idr_bn"), prior.get("intensity_tco2e_per_fte")) if isinstance(v, (int, float))]
+    intensity_pattern = re.findall(r"(?<![\w.,])(\d+\.\d{4,})\s*(?:t\s?CO(?:2|₂)e\s?/\s?(?:IDR|FTE)|per IDR|per FTE)", factual_text)
     for int_str in intensity_pattern:
         int_val = float(int_str)
-        match_found = False
-        if intensity_rev and abs(int_val - intensity_rev) <= TOLERANCE_INTENSITY:
-            match_found = True
-        if intensity_fte and abs(int_val - intensity_fte) <= TOLERANCE_INTENSITY:
-            match_found = True
+        match_found = any(abs(int_val - v) <= TOLERANCE_INTENSITY for v in intensities)
         if not match_found and int_val not in WHITELISTED_VALUES:
             errors.append({"rule": "VAL-NUM-05", "detail": f"Intensity {int_str} not matching source"})
 
     # VAL-NUM-06: PCAF gross vs weighted (ZERO TOLERANCE — no retry, direct to HumanReview)
-    gross = source_metrics.get("scope3_cat15_gross_tco2e")
-    weighted = source_metrics.get("scope3_cat15_weighted_tco2e")
+    gross = gs.get("scope3_cat15_gross_tco2e")
+    weighted = gs.get("scope3_cat15_weighted_tco2e")
     if gross is not None and weighted is not None:
         if weighted > gross:
             errors.append({
@@ -329,9 +347,17 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 "no_retry": True,  # Signal: HALT → HumanReviewState, no retry
             })
 
+    # VAL-NUM-08: a figure called the total of all scopes must be the pre-computed total
+    errors.extend(_check_totals(section_content, factual_text, source_metrics))
+
+    # VAL-NUM-09: PCAF score scale
+    scale_hits = PCAF_WRONG_SCALE.findall(factual_text + " " + advisory_text)
+    if scale_hits:
+        errors.append({"rule": "VAL-NUM-09", "detail": "PCAF data quality is on a 1-5 scale; the text uses a 1-4 scale"})
+
     # VAL-NUM-07: Table↔Paragraph consistency
     table_values = _extract_table_values(section_content)
-    para_values = set(_parse_numeric(v) for v, _ in NUMERIC_PATTERN.findall(all_text) if _parse_numeric(v) is not None)
+    para_values = set(p[0] for p in (_parse_token(v) for v, _sc, _u in NUMERIC_PATTERN.findall(all_text)) if p is not None)
     for tv in table_values:
         if tv not in WHITELISTED_VALUES and tv not in para_values:
             if not _value_in_allowed(tv, para_values, TOLERANCE_TCO2E):
@@ -341,8 +367,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     # PHASE 3: PROHIBITED CONTENT (§7.3)
     # =========================================================================
 
-    # VAL-PRH-02: Calculation phrases
-    calc_matches = CALCULATION_PHRASES.findall(all_text)
+    # VAL-PRH-02: Calculation phrases (anywhere: "approximately IDR 240,000" in an action is still an estimate)
+    calc_matches = CALCULATION_PHRASES.findall(" ".join((all_text, factual_text, advisory_text)))
     if calc_matches:
         prohibited_results["calculation_phrases"] = calc_matches[:5]
         errors.append({"rule": "VAL-PRH-02", "detail": f"Calc language: {calc_matches[:3]}"})
@@ -467,6 +493,154 @@ def _extract_all_text(section: dict) -> str:
     return " ".join(parts)
 
 
+_SKIP_KEYS = {"metadata", "data_sources_used", "framework_references", "section_id", "chart_id", "chart_type", "color", "colors",
+              "severity", "priority", "trend", "paragraph_type", "source_column", "tier"}
+_ADVISORY_KEYS = {"advisory_recommendations", "priority_actions", "top_recommendations"}
+
+
+def _strings(obj: Any, out: list[str]) -> None:
+    """Every text value (any depth). A {value, unit} pair is joined so "85.93" + "% of ..." reads as 85.93 %."""
+    if isinstance(obj, dict):
+        if "value" in obj and "unit" in obj and not isinstance(obj.get("value"), (dict, list)):
+            out.append(f"{obj.get('value')} {obj.get('unit') or ''}")
+        for k, v in obj.items():
+            if k in _SKIP_KEYS or (k in ("value", "unit") and "unit" in obj and "value" in obj):
+                continue
+            if k == "data":  # chart data: series values are counts and shares of the chart, the captions are text
+                continue
+            _strings(v, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            _strings(v, out)
+    elif isinstance(obj, str):
+        out.append(obj)
+
+
+def _extract_factual_text(section: dict) -> str:
+    """All reported figures: narrative, tables, key_metrics, kpi_highlights, insight and diagnostic boxes, charts, footnotes."""
+    parts: list[str] = []
+    for k, v in section.items():
+        if k in _ADVISORY_KEYS or k in _SKIP_KEYS:
+            continue
+        if k == "paragraphs":
+            _strings([p for p in v if isinstance(p, dict) and p.get("paragraph_type") != "forward_looking"] if isinstance(v, list) else v, parts)
+            continue
+        _strings(v, parts)
+    return " ".join(parts)
+
+
+def _extract_advisory_text(section: dict) -> str:
+    """Recommendations, actions and forward-looking paragraphs: proposals may contain new targets, not new facts."""
+    parts: list[str] = []
+    for k in _ADVISORY_KEYS:
+        _strings(section.get(k), parts)
+    paras = section.get("paragraphs")
+    if isinstance(paras, list):
+        _strings([p for p in paras if isinstance(p, dict) and p.get("paragraph_type") == "forward_looking"], parts)
+    return " ".join(parts)
+
+
+def _summary_of(source_metrics: dict) -> dict:
+    """ghg_summary when source_metrics is the whole DATA INPUT; the dict itself for flat (legacy) input."""
+    gs = source_metrics.get("ghg_summary") if isinstance(source_metrics, dict) else None
+    return gs if isinstance(gs, dict) and gs else (source_metrics if isinstance(source_metrics, dict) else {})
+
+
+def _yoy_values(source_metrics: dict) -> list[float]:
+    vals: list[float] = []
+    gs = _summary_of(source_metrics)
+    for k in ("yoy_change_pct", "vs_base_year_change_pct"):
+        if isinstance(gs.get(k), (int, float)):
+            vals.append(float(gs[k]))
+    derived = source_metrics.get("derived_metrics") if isinstance(source_metrics, dict) else None
+    for v in ((derived or {}).get("yoy_pct") or {}).values():
+        if isinstance(v, (int, float)):
+            vals.append(float(v))
+    hr = source_metrics.get("hr_metrics") if isinstance(source_metrics, dict) else None
+    for v in ((hr or {}).get("yoy_changes") or {}).values():
+        if isinstance(v, (int, float)):
+            vals.append(float(v))
+    for r in (source_metrics.get("pcaf_sectors") or []) if isinstance(source_metrics, dict) else []:
+        if isinstance(r, dict) and isinstance(r.get("yoy_change_emissions_pct"), (int, float)):
+            vals.append(float(r["yoy_change_emissions_pct"]))
+    return vals
+
+
+def _check_totals(section: dict, factual_text: str, source_metrics: dict) -> list[dict]:
+    """VAL-NUM-08: the first emission figure after a 'total of all scopes' phrase must be total_tco2e
+    (or total_location_based_tco2e when the same sentence says location-based)."""
+    derived = (source_metrics.get("derived_metrics") or {}) if isinstance(source_metrics, dict) else {}
+    tot, tot_loc = derived.get("total_tco2e"), derived.get("total_location_based_tco2e")
+    if not isinstance(tot, (int, float)):
+        try:
+            from report_metrics import total_location, total_market
+            gs = _summary_of(source_metrics)
+            tot, tot_loc = total_market(gs), total_location(gs)
+        except Exception:  # noqa: BLE001
+            return []
+    if tot is None:
+        return []
+    out: list[dict] = []
+    candidates: list[tuple[str, str]] = []
+    for k in section.get("kpi_highlights") or []:
+        if isinstance(k, dict):
+            candidates.append((str(k.get("label", "")), f"{k.get('value')} {k.get('unit') or ''}"))
+    for k in section.get("key_metrics") or []:
+        if isinstance(k, dict):
+            candidates.append((str(k.get("label", "")), f"{k.get('value')} {k.get('unit') or ''}"))
+    for sentence in re.split(r"(?<=[.;])\s+|\n", factual_text):
+        m = TOTAL_PHRASE.search(sentence)
+        if m:
+            candidates.append((sentence, sentence[m.start():m.start() + 160]))
+    for label, text in candidates:
+        if not TOTAL_PHRASE.search(label):
+            continue
+        hit = next((h for h in NUMERIC_PATTERN.findall(text) if h[2].lower().startswith("t")), None)
+        if not hit:
+            continue
+        parsed = _parse_token(hit[0])
+        if parsed is None:
+            continue
+        value, decimals = parsed
+        mult = 1e6 if hit[1] else 1.0
+        targets = [tot] + ([tot_loc] if tot_loc is not None and re.search(r"location|lokasi", label, re.IGNORECASE) else [])
+        if not _matches(value, decimals, mult, set(targets)):
+            out.append({"rule": "VAL-NUM-08", "detail": f"Total {value * mult} tCO2e differs from total_tco2e {tot}"})
+            break
+    return out
+
+
+def _parse_token(token: str) -> tuple[float, int] | None:
+    """Parse one number token. Returns (value, decimals shown). Handles 12480.5, 12,480.5, 12.480,5 and 4,07."""
+    t = token.strip()
+    try:
+        if re.fullmatch(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?", t) and (t.count(".") >= 2 or "," in t):
+            whole, _, dec = t.partition(",")          # Indonesian: 22.024.814,173
+            return float(whole.replace(".", "") + ("." + dec if dec else "")), len(dec)
+        if re.fullmatch(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?", t):
+            dec = t.partition(".")[2]                 # English thousands: 22,024,814.173
+            return float(t.replace(",", "")), len(dec)
+        if re.fullmatch(r"\d+,\d+", t):
+            dec = t.partition(",")[2]                 # Indonesian decimal comma: 4,07
+            return float(t.replace(",", ".")), len(dec)
+        if re.fullmatch(r"\d+(?:\.\d+)?", t):
+            return float(t), len(t.partition(".")[2])
+    except ValueError:
+        return None
+    return None
+
+
+def _matches(value: float, decimals: int, multiplier: float, allowed: set[float]) -> bool:
+    """True if the shown value equals an allowed value, exactly (±tolerance) or as that value rounded for display."""
+    for av in allowed:
+        base = av / multiplier
+        if abs(value - base) <= TOLERANCE_TCO2E or abs(value - abs(base)) <= TOLERANCE_TCO2E:
+            return True
+        if decimals <= 6 and (round(base, decimals) == value or round(abs(base), decimals) == value):
+            return True
+    return False
+
+
 def _extract_table_values(section: dict) -> set[float]:
     """Extract all numeric values from tables.
 
@@ -506,13 +680,17 @@ def _walk_numbers(obj: Any, out: list[float], groups: list[list[float]]) -> None
         for v in obj.values():
             _walk_numbers(v, out, groups)
     elif isinstance(obj, list):
-        # Column totals and row shares for lists of records (e.g. pcaf_sectors, scope1_facilities)
+        # Column totals, running (top-N) totals and row shares for lists of records (e.g. pcaf_sectors, scope1_facilities)
         if obj and all(isinstance(r, dict) for r in obj):
             keys = {k for r in obj for k, v in r.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
             for k in keys:
-                col = [float(r[k]) for r in obj if isinstance(r.get(k), (int, float))]
+                col = [float(r[k]) for r in obj if isinstance(r.get(k), (int, float)) and not isinstance(r.get(k), bool)]
                 total = sum(col)
                 out.append(total)
+                run = 0.0
+                for v in col:
+                    run += v
+                    out.append(round(run, 6))
                 if total:
                     out.extend(round(v / total * 100, nd) for v in col for nd in (1, 2))
         for v in obj:
@@ -549,6 +727,13 @@ def _build_allowed_values(source_metrics: dict) -> set[float]:
                     pct = a / b * 100
                     allowed.add(round(pct, 1))
                     allowed.add(round(pct, 2))
+        if len(sib) <= 16:  # sums of 2 or 3 sibling figures (e.g. Scope 1 + Scope 2, three sector shares)
+            n = len(sib)
+            for i in range(n):
+                for j in range(i + 1, n):
+                    allowed.add(round(sib[i] + sib[j], 6))
+                    for k in range(j + 1, n):
+                        allowed.add(round(sib[i] + sib[j] + sib[k], 6))
     return allowed
 
 

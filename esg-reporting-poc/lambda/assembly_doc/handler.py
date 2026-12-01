@@ -169,6 +169,44 @@ s3_client = boto3.client("s3")
 _figure_counter: int = 0
 _table_counter: int = 0
 
+# DATA INPUT of the run (Athena result incl. derived_metrics). Set per invocation. Every figure that assembly writes
+# itself (KPI cards, OJK table, methodology factors, PPTX charts) comes from here, never from constants.
+_DATA_INPUT: dict = {}
+
+try:
+    from report_metrics import build_derived, headline_kpis, pct_change
+except ImportError:  # pragma: no cover - shared module is staged next to handler.py by build_all
+    from _shared.report_metrics import build_derived, headline_kpis, pct_change  # type: ignore
+try:
+    from esg_domain import GWP, SCOPE1_FACTOR_SOURCES, SCOPE1_GAS_FACTORS
+except ImportError:  # pragma: no cover
+    from _shared.esg_domain import GWP, SCOPE1_FACTOR_SOURCES, SCOPE1_GAS_FACTORS  # type: ignore
+
+NOT_SET = "Not set"
+NOT_CAPTURED = "Not yet captured"
+
+
+def _derived() -> dict:
+    d = _DATA_INPUT.get("derived_metrics")
+    if isinstance(d, dict) and d:
+        return d
+    if _DATA_INPUT.get("ghg_summary"):
+        return build_derived(_DATA_INPUT.get("ghg_summary"), _DATA_INPUT.get("prior_year_summary"))
+    return {}
+
+
+def _fmt_num(v, nd: int = 0) -> str:
+    return NOT_CAPTURED if not isinstance(v, (int, float)) or isinstance(v, bool) else f"{v:,.{nd}f}"
+
+
+def _fmt_change(cur, prior, pp: bool = False) -> str:
+    if not isinstance(cur, (int, float)) or not isinstance(prior, (int, float)):
+        return "—"
+    if pp:
+        return f"{cur - prior:+.2f}pp"
+    ch = pct_change(cur, prior)
+    return "—" if ch is None else f"{ch:+.2f}%"
+
 
 # =============================================================================
 # MARKDOWN PARSER (SPEC-MARKDOWN-PARSER)
@@ -340,6 +378,11 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     _table_counter = 0
 
     logger.info(f"AssemblyDocFn invoked: {len(event.get('sections', []))} sections")
+
+    global _DATA_INPUT
+    _DATA_INPUT = event.get("data_input") if isinstance(event.get("data_input"), dict) else {}
+    if not _DATA_INPUT:
+        logger.warning("No data_input in the event: KPI cards fall back to the model output and data tables show 'Not yet captured'")
 
     sections: list[dict] = event["sections"]
     output_bucket: str = event.get("output_bucket", DEFAULT_OUTPUT_BUCKET)
@@ -568,8 +611,9 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
     sub_h = doc.add_heading("Strategic Brief", level=2)
     _style_heading(sub_h, level=2)
 
-    # KPI highlights (top of Tier 1)
-    kpi_highlights = content.get("kpi_highlights", [])
+    # KPI highlights (top of Tier 1): computed from DATA INPUT so every framework shows the same headline figures
+    lang = str((content.get("metadata") or {}).get("language") or "en")
+    kpi_highlights = headline_kpis(_DATA_INPUT, lang) or content.get("kpi_highlights", [])
     if kpi_highlights:
         _add_kpi_highlights(doc, kpi_highlights)
 
@@ -1708,30 +1752,17 @@ def _add_appendices(doc: Document, sections: list[dict], framework: str, reporti
         "CO₂ = 1.0, CH₄ = 29.8, N₂O = 273.0.")
     _apply_paragraph_format(p)
 
-    _add_esg_table(doc, {
-        "caption": "Scope 1 Emission Factors Applied",
-        "headers": ["Fuel Type", "CO₂ Factor", "CH₄ Factor", "N₂O Factor", "Source"],
-        "rows": [
-            ["Diesel", "2.6710 kg/L", "0.00029 kgCO₂e/L", "0.03308 kgCO₂e/L", "DEFRA 2025"],
-            ["Natural Gas", "56.10 kg/GJ", "0.0298 kgCO₂e/GJ", "0.0273 kgCO₂e/GJ", "IPCC AR6"],
-        ],
-    })
+    _add_esg_table(doc, _scope1_factor_table())
 
     _add_formatted_paragraph(doc, "**A.3 Scope 2 — Indirect Emissions**")
     p = doc.add_paragraph(
-        "Scope 2 covers purchased electricity. Dual reporting: location-based (grid average "
-        "emission factor) and market-based (contractual instruments). Grid emission factor: "
-        "PLN National Grid Average per DJK-ESDM Ministerial Decree. RECs deducted from "
-        "market-based calculation only.")
+        "Scope 2 covers purchased electricity. Dual reporting: location-based (grid emission factor "
+        "of each facility's grid region) and market-based (contractual instruments). The table lists "
+        "the grid emission factors the Scope 2 ETL applied in this reporting year. RECs are deducted "
+        "from the market-based calculation only.")
     _apply_paragraph_format(p)
 
-    _add_esg_table(doc, {
-        "caption": "Scope 2 Grid Emission Factors",
-        "headers": ["Grid Region", "EF (kgCO₂/kWh)", "Source", "Year"],
-        "rows": [
-            ["PLN National Grid (Indonesia)", "0.7886", "DJK-ESDM", "2023"],
-        ],
-    })
+    _add_esg_table(doc, _scope2_factor_table())
 
     _add_formatted_paragraph(doc, "**A.4 Scope 3 Category 15 — Financed Emissions (PCAF)**")
     p = doc.add_paragraph(
@@ -1929,6 +1960,78 @@ def _add_appendices(doc: Document, sections: list[dict], framework: str, reporti
     _render_management_signoff(doc, bank_id, reporting_year)
 
 
+def _scope1_factor_table() -> dict:
+    """Scope 1 factors exactly as the Scope 1 Glue job applies them (shared constants in esg_domain)."""
+    ng, dl = SCOPE1_GAS_FACTORS["natural_gas_per_gj"], SCOPE1_GAS_FACTORS["diesel_per_litre"]
+
+    def f(v):  # plain decimals (0.0000097, not 9.7e-06)
+        return f"{v:.8f}".rstrip("0").rstrip(".")
+    return {
+        "caption": "Scope 1 Emission Factors Applied",
+        "headers": ["Fuel Type", "CO₂ Factor", "CH₄ Factor", "N₂O Factor", "Source"],
+        "rows": [
+            ["Diesel", f"{f(dl['CO2'])} kgCO₂/L", f"{f(dl['CH4'])} kgCH₄/L", f"{f(dl['N2O'])} kgN₂O/L", SCOPE1_FACTOR_SOURCES["diesel_per_litre"]],
+            ["Natural Gas", f"{f(ng['CO2'])} kgCO₂/GJ", f"{f(ng['CH4'])} kgCH₄/GJ", f"{f(ng['N2O'])} kgN₂O/GJ", SCOPE1_FACTOR_SOURCES["natural_gas_per_gj"]],
+        ],
+        "source_note": f"Same factors as the Scope 1 ETL. CH₄ and N₂O converted with IPCC AR6 GWP100 (CH₄ = {GWP['CH4']}, N₂O = {GWP['N2O']}).",
+    }
+
+
+def _scope2_factor_table() -> dict:
+    """Grid factors the Scope 2 ETL applied (DATA INPUT derived_metrics.energy), not a fixed national factor."""
+    energy = _derived().get("energy") or {}
+    rows = []
+    for g in energy.get("grid_emission_factors_applied") or []:
+        region = str(g.get("grid_region") or "unknown").replace("_", " ").title()
+        ef = g.get("grid_ef_kgco2_per_kwh")
+        rows.append([region, f"{ef:.4f}" if isinstance(ef, (int, float)) else NOT_CAPTURED, str(g.get("facility_count") or "—"),
+                     "Scope 2 ETL (esg_curated.ghg_scope2)"])
+    if not rows:
+        rows = [["—", NOT_CAPTURED, "—", "Scope 2 ETL output not available for this run"]]
+    return {"caption": "Scope 2 Grid Emission Factors Applied",
+            "headers": ["Grid Region", "EF (kgCO₂/kWh)", "Facilities", "Source"], "rows": rows}
+
+
+def _ojk_rows(reporting_year: int) -> list[list[str]]:
+    """OJK PSPK summary rows from DATA INPUT. Targets are not captured in the platform, so they read 'Not set'."""
+    gs = _DATA_INPUT.get("ghg_summary") or {}
+    py = _DATA_INPUT.get("prior_year_summary") or {}
+    d = _derived()
+    dp = d.get("prior_year") or {}
+    hr = _DATA_INPUT.get("hr_metrics") or {}
+    hrp = hr.get("prior_year") or {}
+    en = d.get("energy") or {}
+
+    def pct(v):
+        return NOT_CAPTURED if not isinstance(v, (int, float)) or isinstance(v, bool) else f"{v:.2f}%"
+
+    def row(no, label, unit, cur, prior, nd, pp=False, as_pct=False, change=None):
+        f = pct if as_pct else (lambda v: _fmt_num(v, nd))
+        ch = f"{change:+.2f}%" if isinstance(change, (int, float)) else _fmt_change(cur, prior, pp)
+        return [str(no), label, unit, f(cur), f(prior) if prior is not None else "—", ch, NOT_SET, NOT_SET]
+
+    yoy = d.get("yoy_pct") or {}
+
+    return [
+        row(1, "Total Emisi GRK (Scope 1 + 2 market + 3 Kat. 15)", "tCO₂e", d.get("total_tco2e"), dp.get("total_tco2e"), 3,
+            change=yoy.get("total_tco2e")),  # same YoY as the KPI cards (ETL value)
+        row(2, "Emisi GRK Langsung (Scope 1)", "tCO₂e", gs.get("scope1_tco2e"), py.get("scope1_tco2e"), 3),
+        row(3, "Emisi Tidak Langsung Energi (Scope 2, market-based)", "tCO₂e", gs.get("scope2_market_tco2e"), py.get("scope2_market_tco2e"), 3),
+        row(4, "Emisi Tidak Langsung Lain (Scope 3 Kat. 15, gross)", "tCO₂e", gs.get("scope3_cat15_gross_tco2e"), py.get("scope3_cat15_gross_tco2e"), 2),
+        row(5, "Intensitas Emisi", "tCO₂e/IDR Bn", gs.get("intensity_tco2e_per_idr_bn"), py.get("intensity_tco2e_per_idr_bn"), 6),
+        ["6", "Konsumsi Listrik", "MWh", _fmt_num(en.get("electricity_mwh"), 3), "—", "—", NOT_SET, NOT_SET],
+        ["7", "Cakupan REC atas listrik", "%", pct(en.get("rec_share_of_electricity_pct")), "—", "—", NOT_SET, NOT_SET],
+        row(8, "Jumlah Karyawan", "FTE", hr.get("fte_total"), hrp.get("fte_total"), 0),
+        row(9, "Proporsi Perempuan", "%", hr.get("fte_female_pct"), hrp.get("fte_female_pct"), 2, pp=True, as_pct=True),
+        row(10, "Perempuan di Manajemen", "%", hr.get("fte_management_female_pct"), hrp.get("fte_management_female_pct"), 2, pp=True, as_pct=True),
+        row(11, "Rata-rata Jam Pelatihan", "jam/FTE", hr.get("training_hours_per_fte"), hrp.get("training_hours_per_fte"), 1),
+        row(12, "Turnover Sukarela", "%", hr.get("voluntary_turnover_pct"), hrp.get("voluntary_turnover_pct"), 2, pp=True, as_pct=True),
+        ["13", "Komite ESG", "Ya/Tidak", NOT_CAPTURED, "—", "—", NOT_SET, NOT_SET],
+        ["14", "Kebijakan Iklim", "Ya/Tidak", NOT_CAPTURED, "—", "—", NOT_SET, NOT_SET],
+        ["15", "Komitmen SBTi", "Status", NOT_CAPTURED, "—", "—", NOT_SET, NOT_SET],
+    ]
+
+
 def _render_ojk_pspk_table(doc: Document, framework: str, reporting_year: int) -> None:
     """Render OJK PSPK mandatory format sustainability performance table."""
     h = doc.add_heading("Lampiran: Ringkasan Kinerja Keberlanjutan", level=1)
@@ -1944,24 +2047,9 @@ def _render_ojk_pspk_table(doc: Document, framework: str, reporting_year: int) -
     _add_esg_table(doc, {
         "caption": "Ringkasan Indikator Keberlanjutan",
         "headers": ["No.", "Indikator", "Satuan", f"FY{reporting_year}", f"FY{reporting_year-1}", "Perubahan", "Target", "Pencapaian"],
-        "rows": [
-            ["1", "Total Emisi GRK (Scope 1+2+3)", "tCO₂e", "22,024,814", "22,977,925", "-4.07%", "Annual reduction", "✅ Tercapai"],
-            ["2", "Emisi GRK Langsung (Scope 1)", "tCO₂e", "3,403", "3,324", "+2.36%", "Reduce diesel", "❌ Belum"],
-            ["3", "Emisi Tidak Langsung Energi (Scope 2)", "tCO₂e", "44,614", "44,601", "+0.03%", "RE procurement", "⚠️ Stabil"],
-            ["4", "Emisi Tidak Langsung Lain (Scope 3)", "tCO₂e", "21,976,797", "22,930,000", "-4.16%", "PCAF <3.0", "❌ Belum"],
-            ["5", "Intensitas Emisi", "tCO₂e/IDR Bn", "239.4", "270.4", "-11.3%", "Annual decrease", "✅ Tercapai"],
-            ["6", "Konsumsi Energi", "MWh", "Data TBD", "Data TBD", "—", "-5% annually", "❌ Data gap"],
-            ["7", "Energi Terbarukan", "%", "0%", "0%", "—", "≥10% by 2026", "❌ Belum"],
-            ["8", "Jumlah Karyawan", "FTE", "24,997", "24,200", "+3.3%", "N/A", "—"],
-            ["9", "Proporsi Perempuan", "%", "42.32%", "41.5%", "+0.82pp", "≥40%", "✅ Tercapai"],
-            ["10", "Perempuan di Manajemen", "%", "26.67%", "25.0%", "+1.67pp", "≥30%", "❌ Belum"],
-            ["11", "Rata-rata Jam Pelatihan", "jam/FTE", "49.3", "42.0", "+17.4%", "≥40 hrs", "✅ Tercapai"],
-            ["12", "Turnover Sukarela", "%", "8.45%", "8.5%", "-0.05pp", "<10%", "✅ Tercapai"],
-            ["13", "Komite ESG", "Ya/Tidak", "Tidak", "—", "—", "Q2 2025", "❌ Belum"],
-            ["14", "Kebijakan Iklim", "Ya/Tidak", "Tidak", "—", "—", "Q3 2025", "❌ Belum"],
-            ["15", "Komitmen SBTi", "Status", "Belum", "—", "—", "Q3 2025", "❌ Belum"],
-        ],
-        "source_note": "POJK 51/2017 Lampiran. Data from Athena aggregated tables + HR metrics."
+        "rows": _ojk_rows(reporting_year),
+        "source_note": ("POJK 51/2017 Lampiran. Figures from this run's DATA INPUT (Athena aggregated tables, derived totals, HR metrics); "
+                        "total = Scope 1 + Scope 2 market-based + Scope 3 Cat 15 gross. Targets are not recorded in the platform yet.")
     })
 
 
@@ -2244,9 +2332,12 @@ def _generate_pptx_multi_framework(PptxPresentation, all_content, summary_conten
     prs = PptxPresentation(template_path)
     slides = list(prs.slides)
 
+    summary_content = summary_content or {}
+    lang = str((summary_content.get("metadata") or {}).get("language") or "en")
+
     # Populate Slide 1 text
-    if len(slides) >= 1 and summary_content:
-        _populate_slide1_text(slides[0], summary_content.get("kpi_highlights", []), summary_content)
+    if len(slides) >= 1:
+        _populate_slide1_text(slides[0], headline_kpis(_DATA_INPUT, lang) or summary_content.get("kpi_highlights", []), summary_content)
         _replace_slide_charts(slides[0], summary_content, all_content, slide_num=1)
 
     if len(slides) >= 2:
@@ -2254,9 +2345,13 @@ def _generate_pptx_multi_framework(PptxPresentation, all_content, summary_conten
 
     if len(slides) >= 3:
         _populate_slide3_text(slides[2], all_content)
+        _replace_slide_charts(slides[2], summary_content, all_content, slide_num=3)
 
     if len(slides) >= 4:
         _replace_slide_charts(slides[3], summary_content, all_content, slide_num=4)
+
+    # The template ships with sample figures in its text boxes: overwrite every one of them from DATA INPUT
+    _populate_template_facts(slides, all_content, summary_content, reporting_year, bank_id)
 
     os.remove(template_path)
     return prs
@@ -2308,7 +2403,8 @@ def _generate_pptx_single_framework(PptxPresentation, Inches, Pt, Color, PP_ALIG
     p2.font.color.rgb = Color(0xA8, 0xCC, 0xE0)
 
     # KPI cards (3-4 from summary)
-    kpis = summary_content.get("kpi_highlights", []) if summary_content else []
+    lang = str(((summary_content or {}).get("metadata") or {}).get("language") or "en")
+    kpis = headline_kpis(_DATA_INPUT, lang) or (summary_content.get("kpi_highlights", []) if summary_content else [])
     kpi_colors = [navy, Color(0x2E, 0x7D, 0x32), amber, Color(0x4A, 0x14, 0x8C)]
     for i, kpi in enumerate(kpis[:4]):
         x = Inches(0.3) + i * Inches(2.4)
@@ -2442,14 +2538,12 @@ def _generate_pptx_single_framework(PptxPresentation, Inches, Pt, Color, PP_ALIG
             gov_content = content
             break
 
-    compliance_items = [
-        "\u2705 Scope 1 & 2 Disclosed",
-        "\u2705 Scope 3 PCAF Disclosed",
-        "\u2705 Intensity Metrics",
-        "\u26a0\ufe0f Reduction Targets (Partial)",
-        "\u274c Transition Plan",
-        "\u274c Scenario Analysis",
-    ]
+    # What this report actually contains (the old list was fixed text, the same for every report)
+    present = " ".join(all_content.keys()).lower()
+    checks = [("Scope 1 & 2", ("scope1", "scope2")), ("Scope 3 PCAF (Cat 15)", ("pcaf", "scope3")), ("Intensity metrics", ("intensity",)),
+              ("Reduction", ("reduction",)), ("Targets & transition plan", ("targets",)), ("Scenario analysis", ("scenario",))]
+    compliance_items = [("\u2705 " if any(k in present for k in keys) else "\u274c ") + label + (" in this report" if any(k in present for k in keys) else " not in this report")
+                        for label, keys in checks]
     for item in compliance_items:
         cp2 = ctf.add_paragraph()
         cp2.text = item
@@ -2553,6 +2647,10 @@ def _replace_slide_charts(slide, summary_content: dict, all_content: dict, slide
             ("Image 2", _gen_pptx_sectors_bar(all_content, plt, np)),
             ("Image 3", _gen_pptx_intensity(all_content, plt, np)),
         ]
+    elif slide_num == 3:
+        charts_to_generate = [
+            ("Image 1", _gen_pptx_social(all_content, plt, np)),
+        ]
     elif slide_num == 4:
         charts_to_generate = [
             ("Image 1", _gen_pptx_roadmap(all_content, plt, np)),
@@ -2570,128 +2668,280 @@ def _replace_slide_charts(slide, summary_content: dict, all_content: dict, slide
             plt.close('all')
 
 
+def _chart_years() -> tuple[str, str]:
+    y = _DATA_INPUT.get("reporting_year")
+    y = int(y) if isinstance(y, (int, float)) else None
+    return (f"FY{y - 1}", f"FY{y}") if y else ("Prior year", "Reporting year")
+
+
+def _png(fig, pad: float = 0.08):
+    buf = BytesIO()
+    fig.savefig(buf, format='png', dpi=200, bbox_inches='tight', pad_inches=pad)
+    import matplotlib.pyplot as _plt
+    _plt.close(fig)
+    buf.seek(0)
+    return buf
+
+
+def _gen_unavailable(plt, title: str, size=(4.2, 2.4)):
+    """Placeholder that says so: the template's sample chart must never stay in a generated deck."""
+    fig, ax = plt.subplots(figsize=size)
+    fig.patch.set_facecolor('white')
+    ax.axis('off')
+    ax.text(0.5, 0.62, title, ha='center', va='center', fontsize=10, fontweight='bold', color='#1B3A6B')
+    ax.text(0.5, 0.38, 'Data not available for this run', ha='center', va='center', fontsize=8, color='#666')
+    return _png(fig)
+
+
+def _top_sectors(n: int = 3) -> tuple[list[str], list[float], float | None]:
+    """Top-n sector names and gross financed emissions, plus 'other' (all remaining sectors) from derived_metrics."""
+    rows = [r for r in (_DATA_INPUT.get("pcaf_sectors") or []) if isinstance(r, dict)]
+    rows.sort(key=lambda r: r.get("financed_emissions_gross_tco2e") or 0, reverse=True)
+    names = [str(r.get("sector_display_name") or r.get("sector_nace") or "?") for r in rows[:n]]
+    vals = [float(r.get("financed_emissions_gross_tco2e") or 0) for r in rows[:n]]
+    all_gross = (_derived().get("sectors") or {}).get("financed_emissions_gross_all_sectors_tco2e")
+    if not isinstance(all_gross, (int, float)):
+        all_gross = sum(float(r.get("financed_emissions_gross_tco2e") or 0) for r in rows) if rows else None
+    other = round(all_gross - sum(vals), 2) if isinstance(all_gross, (int, float)) else None
+    return names, vals, other
+
+
 def _gen_pptx_stacked_bar(all_content, plt, np):
-    """Generate stacked bar for PPTX from actual section data."""
+    """Scope 1 / 2 (market) / 3 (Cat 15 gross) for the prior and the reporting year, from DATA INPUT."""
+    cur, pri = _DATA_INPUT.get("ghg_summary") or {}, _DATA_INPUT.get("prior_year_summary") or {}
+    keys = ("scope1_tco2e", "scope2_market_tco2e", "scope3_cat15_gross_tco2e")
+    if not all(isinstance(cur.get(k), (int, float)) for k in keys):
+        return _gen_unavailable(plt, 'Total GHG Emissions')
+    have_prior = all(isinstance(pri.get(k), (int, float)) for k in keys)
+    years = list(_chart_years()) if have_prior else [_chart_years()[1]]
+    s1 = ([pri["scope1_tco2e"]] if have_prior else []) + [cur["scope1_tco2e"]]
+    s2 = ([pri["scope2_market_tco2e"]] if have_prior else []) + [cur["scope2_market_tco2e"]]
+    s3 = ([pri["scope3_cat15_gross_tco2e"]] if have_prior else []) + [cur["scope3_cat15_gross_tco2e"]]
     fig, ax = plt.subplots(figsize=(4.2, 2.4))
     fig.patch.set_facecolor('white')
-    # Use dummy data for now — will be populated from metrics
-    s3 = [22930000, 21976797]
-    s2 = [44601, 44614]
-    s1 = [3324, 3403]
-    x = np.arange(2)
-    ax.bar(x, s3, 0.45, label='Scope 3 (Financed)', color='#1B5E20')
-    ax.bar(x, s2, 0.45, bottom=s3, label='Scope 2', color='#43A047')
-    ax.bar(x, s1, 0.45, bottom=[a+b for a,b in zip(s3,s2)], label='Scope 1', color='#A5D6A7')
-    for i, t in enumerate([a+b+c for a,b,c in zip(s1,s2,s3)]):
-        ax.annotate(f'{t/1e6:.2f}M', (i,t), xytext=(0,4), textcoords="offset points", ha='center', fontsize=8, fontweight='bold', color='#1B3A6B')
-    ax.set_xticks(x); ax.set_xticklabels(['FY2023','FY2024'], fontsize=9)
-    ax.set_title('Total GHG Emissions', fontsize=10, fontweight='bold', color='#1B3A6B', pad=6)
-    ax.legend(fontsize=6, loc='upper center', bbox_to_anchor=(0.5,-0.12), ncol=3, frameon=False)
+    x = np.arange(len(years))
+    ax.bar(x, s3, 0.45, label='Scope 3 Cat 15 (gross)', color='#1B5E20')
+    ax.bar(x, s2, 0.45, bottom=s3, label='Scope 2 (market)', color='#43A047')
+    ax.bar(x, s1, 0.45, bottom=[a + b for a, b in zip(s3, s2)], label='Scope 1', color='#A5D6A7')
+    for i, t in enumerate([a + b + c for a, b, c in zip(s1, s2, s3)]):
+        ax.annotate(f'{t/1e6:.2f}M', (i, t), xytext=(0, 4), textcoords="offset points", ha='center', fontsize=8, fontweight='bold', color='#1B3A6B')
+    ax.set_xticks(x); ax.set_xticklabels(years, fontsize=9)
+    ax.set_title('Total GHG Emissions (Scope 1 + 2 market + 3 Cat 15)', fontsize=9, fontweight='bold', color='#1B3A6B', pad=6)
+    ax.legend(fontsize=6, loc='upper center', bbox_to_anchor=(0.5, -0.12), ncol=3, frameon=False)
     ax.spines['top'].set_visible(False); ax.spines['right'].set_visible(False)
-    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v,p: f'{v/1e6:.0f}M'))
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, p: f'{v/1e6:.0f}M'))
     ax.grid(axis='y', alpha=0.2, linestyle='--')
     plt.subplots_adjust(bottom=0.25)
-    buf = BytesIO(); fig.savefig(buf, format='png', dpi=200, bbox_inches='tight', pad_inches=0.08); plt.close(fig); buf.seek(0)
-    return buf
+    return _png(fig)
 
 
 def _gen_pptx_donut(all_content, plt, np):
+    names, vals, other = _top_sectors(3)
+    if not vals:
+        return _gen_unavailable(plt, 'By Sector', (3.3, 2.4))
+    labels = names + (['Other'] if other and other > 0 else [])
+    values = vals + ([other] if other and other > 0 else [])
     fig, ax = plt.subplots(figsize=(3.3, 2.4))
     fig.patch.set_facecolor('white')
-    vals = [43.6, 26.5, 15.9, 14.0]
-    labels = ['Energy\n(O&G)', 'Cement', 'Steel', 'Other']
-    colors = ['#1B5E20', '#2E7D32', '#43A047', '#A5D6A7']
-    ax.pie(vals, labels=labels, autopct='%1.1f%%', colors=colors, startangle=90, pctdistance=0.78, textprops={'fontsize':7})
-    ax.add_patch(plt.Circle((0,0), 0.55, fc='white'))
-    ax.text(0, 0.06, '22.03M', fontsize=10, fontweight='bold', ha='center', color='#1B3A6B')
-    ax.text(0, -0.1, 'tCO\u2082e', fontsize=7, ha='center', color='#666')
-    ax.set_title('By Sector', fontsize=9, fontweight='bold', color='#1B3A6B', pad=4)
+    colors = ['#1B5E20', '#2E7D32', '#43A047', '#A5D6A7'][:len(values)]
+    ax.pie(values, labels=[l.replace(' ', '\n', 1) if len(l) > 14 else l for l in labels], autopct='%1.1f%%', colors=colors,
+           startangle=90, pctdistance=0.78, textprops={'fontsize': 7})
+    ax.add_patch(plt.Circle((0, 0), 0.55, fc='white'))
+    ax.text(0, 0.06, f'{sum(values)/1e6:.2f}M', fontsize=10, fontweight='bold', ha='center', color='#1B3A6B')
+    ax.text(0, -0.1, 'tCO\u2082e financed', fontsize=7, ha='center', color='#666')
+    ax.set_title('Financed emissions by sector', fontsize=9, fontweight='bold', color='#1B3A6B', pad=4)
     plt.tight_layout(pad=0.3)
-    buf = BytesIO(); fig.savefig(buf, format='png', dpi=200, bbox_inches='tight', pad_inches=0.05); plt.close(fig); buf.seek(0)
-    return buf
+    return _png(fig, 0.05)
 
 
 def _gen_pptx_scope1_pie(all_content, plt, np):
+    cur = _DATA_INPUT.get("ghg_summary") or {}
+    dsl, ng = cur.get("scope1_diesel_tco2e"), cur.get("scope1_natgas_tco2e")
+    if not isinstance(dsl, (int, float)) or not isinstance(ng, (int, float)) or (dsl + ng) <= 0:
+        return _gen_unavailable(plt, 'Scope 1 by Source', (3.6, 2.8))
     fig, ax = plt.subplots(figsize=(3.6, 2.8))
     fig.patch.set_facecolor('white')
-    vals = [64.7, 35.3]
-    colors = ['#1B3A6B', '#7B1FA2']
-    wedges, texts, autos = ax.pie(vals, labels=['Diesel','Natural Gas'], autopct='%1.1f%%', colors=colors, startangle=90, textprops={'fontsize':9}, pctdistance=0.6)
-    for a in autos: a.set_color('white'); a.set_fontweight('bold')
+    wedges, texts, autos = ax.pie([dsl, ng], labels=['Diesel', 'Natural Gas'], autopct='%1.1f%%', colors=['#1B3A6B', '#7B1FA2'],
+                                  startangle=90, textprops={'fontsize': 9}, pctdistance=0.6)
+    for a in autos:
+        a.set_color('white'); a.set_fontweight('bold')
     ax.set_title('Scope 1 by Source', fontsize=10, fontweight='bold', color='#1B3A6B', pad=6)
     plt.tight_layout(pad=0.4)
-    buf = BytesIO(); fig.savefig(buf, format='png', dpi=200, bbox_inches='tight', pad_inches=0.05); plt.close(fig); buf.seek(0)
-    return buf
+    return _png(fig, 0.05)
 
 
 def _gen_pptx_sectors_bar(all_content, plt, np):
+    names, vals, other = _top_sectors(3)
+    if not vals:
+        return _gen_unavailable(plt, 'Top Sectors', (4.6, 2.8))
+    labels = (['Other'] if other and other > 0 else []) + list(reversed(names))
+    values = ([other / 1e6] if other and other > 0 else []) + [v / 1e6 for v in reversed(vals)]
     fig, ax = plt.subplots(figsize=(4.6, 2.8))
     fig.patch.set_facecolor('white')
-    sectors = ['Other', 'Steel', 'Cement', 'Energy (O&G)']
-    values = [3.1, 3.5, 5.8, 9.6]
-    colors = ['#A5D6A7', '#66BB6A', '#43A047', '#1B5E20']
-    bars = ax.barh(sectors, values, color=colors, height=0.55)
+    colors = ['#A5D6A7', '#66BB6A', '#43A047', '#1B5E20'][-len(values):]
+    bars = ax.barh(labels, values, color=colors, height=0.55)
     for bar, v in zip(bars, values):
-        ax.text(v+0.1, bar.get_y()+bar.get_height()/2, f'{v:.1f}M', va='center', fontsize=8, fontweight='bold', color='#1B3A6B')
-    ax.set_title('Top Sectors (M tCO\u2082e)', fontsize=10, fontweight='bold', color='#1B3A6B', pad=6)
+        ax.text(v + max(values) * 0.01, bar.get_y() + bar.get_height() / 2, f'{v:.2f}M', va='center', fontsize=8, fontweight='bold', color='#1B3A6B')
+    ax.set_title('Top Sectors (M tCO\u2082e, gross)', fontsize=10, fontweight='bold', color='#1B3A6B', pad=6)
     ax.spines['top'].set_visible(False); ax.spines['right'].set_visible(False)
-    ax.set_xlim(0, 11); ax.grid(axis='x', alpha=0.2, linestyle='--')
+    ax.set_xlim(0, max(values) * 1.18); ax.grid(axis='x', alpha=0.2, linestyle='--')
     plt.tight_layout(pad=0.4)
-    buf = BytesIO(); fig.savefig(buf, format='png', dpi=200, bbox_inches='tight', pad_inches=0.05); plt.close(fig); buf.seek(0)
-    return buf
+    return _png(fig, 0.05)
 
 
 def _gen_pptx_intensity(all_content, plt, np):
+    cur, pri = _DATA_INPUT.get("ghg_summary") or {}, _DATA_INPUT.get("prior_year_summary") or {}
+    d = _derived()
+    tot, ptot = d.get("total_tco2e"), (d.get("prior_year") or {}).get("total_tco2e")
+    i_cur, i_pri = cur.get("intensity_tco2e_per_idr_bn"), pri.get("intensity_tco2e_per_idr_bn")
+    if not isinstance(tot, (int, float)) or not isinstance(i_cur, (int, float)):
+        return _gen_unavailable(plt, 'Intensity Trend', (4.6, 2.3))
+    both = isinstance(ptot, (int, float)) and isinstance(i_pri, (int, float))
+    totals = ([ptot / 1e6] if both else []) + [tot / 1e6]
+    intensity = ([i_pri] if both else []) + [i_cur]
+    years = list(_chart_years()) if both else [_chart_years()[1]]
     fig, ax = plt.subplots(figsize=(4.6, 2.3))
     fig.patch.set_facecolor('white')
-    x = np.arange(2)
-    totals = [22.98, 22.03]
-    intensity = [270.4, 239.4]
+    x = np.arange(len(years))
     ax.fill_between(x, 0, totals, color='#A5D6A7', alpha=0.5)
     ax.plot(x, totals, 's-', color='#1B5E20', linewidth=2, markersize=6)
     for i, v in enumerate(totals):
-        ax.annotate(f'{v:.2f}M', (i,v), xytext=(0,6), textcoords="offset points", ha='center', fontsize=8, fontweight='bold', color='#1B5E20')
-    ax.set_ylabel('M tCO\u2082e', fontsize=7, color='#1B5E20'); ax.set_ylim(0, 28)
+        ax.annotate(f'{v:.2f}M', (i, v), xytext=(0, 6), textcoords="offset points", ha='center', fontsize=8, fontweight='bold', color='#1B5E20')
+    ax.set_ylabel('M tCO\u2082e', fontsize=7, color='#1B5E20'); ax.set_ylim(0, max(totals) * 1.25)
     ax2 = ax.twinx()
     ax2.plot(x, intensity, 'o-', color='#FF8F00', linewidth=2.5, markersize=8)
     for i, v in enumerate(intensity):
-        ax2.annotate(f'{v:.1f}', (i,v), xytext=(0,8), textcoords="offset points", ha='center', fontsize=9, fontweight='bold', color='#FF8F00')
-    ax2.set_ylabel('tCO\u2082e/IDR Bn', fontsize=7, color='#FF8F00'); ax2.set_ylim(220, 290)
-    ax.set_xticks(x); ax.set_xticklabels(['FY2023','FY2024'], fontsize=9)
+        ax2.annotate(f'{v:.1f}', (i, v), xytext=(0, 8), textcoords="offset points", ha='center', fontsize=9, fontweight='bold', color='#FF8F00')
+    lo, hi = min(intensity), max(intensity)
+    ax2.set_ylabel('tCO\u2082e/IDR Bn', fontsize=7, color='#FF8F00'); ax2.set_ylim(lo * 0.85, hi * 1.12)
+    ax.set_xticks(x); ax.set_xticklabels(years, fontsize=9)
     ax.set_title('Intensity Trend', fontsize=10, fontweight='bold', color='#1B3A6B', pad=6)
     ax.spines['top'].set_visible(False); ax2.spines['top'].set_visible(False)
     ax.grid(axis='y', alpha=0.2, linestyle='--')
     plt.tight_layout(pad=0.4)
-    buf = BytesIO(); fig.savefig(buf, format='png', dpi=200, bbox_inches='tight', pad_inches=0.08); plt.close(fig); buf.seek(0)
-    return buf
+    return _png(fig)
+
+
+def _report_actions(all_content: dict, limit: int = 9) -> list[tuple[str, str]]:
+    """(action, timeline) pairs from the sections' priority_actions / advisory_recommendations, in report order."""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for content in all_content.values():
+        for key in ("priority_actions", "advisory_recommendations"):
+            for a in content.get(key) or []:
+                if not isinstance(a, dict):
+                    continue
+                text = str(a.get("action") or "").strip()
+                if text and text.lower() not in seen:
+                    seen.add(text.lower())
+                    out.append((text, str(a.get("timeline") or "").strip()))
+                if len(out) >= limit:
+                    return out
+    return out
 
 
 def _gen_pptx_roadmap(all_content, plt, np):
+    """Roadmap built from the actions the report itself recommends (no fixed initiatives or dates)."""
+    actions = _report_actions(all_content)
+    if not actions:
+        return _gen_unavailable(plt, 'ESG Roadmap', (9.6, 4.2))
     fig, ax = plt.subplots(figsize=(9.6, 4.2))
     fig.patch.set_facecolor('white')
-    items = [
-        ('Solar+Battery Top 5 Sites', 0, 2, '#1B5E20'),
-        ('Borrower Engagement (Top 20)', 1, 3, '#43A047'),
-        ('Diversity Target Setting', 0, 1, '#00897B'),
-        ('Training Program 50hrs', 1, 2, '#26A69A'),
-        ('SBTi Commitment', 0, 1, '#FF8F00'),
-        ('ESG Committee', 0, 2, '#FFB300'),
-        ('Transition Plan', 2, 2, '#FFA000'),
-        ('PCAF Score Improvement', 0, 1, '#3D6094'),
-        ('Scope 3 Automation', 1, 2, '#5B9BD5'),
-    ]
-    cats = ['ENV','ENV','SOC','SOC','GOV','GOV','GOV','DATA','DATA']
-    for i, (name, start, dur, color) in enumerate(reversed(items)):
-        ax.barh(i, dur, left=start, height=0.55, color=color, alpha=0.9, edgecolor='white', linewidth=0.5)
-        ax.text(start+dur/2, i, name, ha='center', va='center', fontsize=6.5, fontweight='bold', color='white')
-    ax.set_yticks(range(len(items))); ax.set_yticklabels(list(reversed(cats)), fontsize=7, fontweight='bold')
-    for i, q in enumerate(['Q3 2025','Q4 2025','Q1 2026','Q2 2026','Q3 2026']):
-        ax.text(i+0.5, len(items)+0.2, q, ha='center', fontsize=9, fontweight='bold', color='#1B3A6B')
-    ax.set_xlim(0, 5); ax.set_ylim(-0.5, len(items)+0.5)
-    ax.spines['top'].set_visible(False); ax.spines['right'].set_visible(False); ax.spines['left'].set_visible(False)
-    ax.grid(axis='x', alpha=0.2, linestyle='--')
-    ax.set_xticks(range(6)); ax.set_xticklabels(['']*6)
-    ax.set_title('ESG Roadmap 2025-2026', fontsize=12, fontweight='bold', color='#1B3A6B', pad=10)
+    ax.axis('off')
+    ax.set_title('Recommended actions in this report', fontsize=12, fontweight='bold', color='#1B3A6B', pad=10)
+    palette = ['#1B5E20', '#43A047', '#00897B', '#26A69A', '#FF8F00', '#FFB300', '#3D6094', '#5B9BD5', '#7B1FA2']
+    n = len(actions)
+    for i, (text, timeline) in enumerate(actions):
+        y = 1 - (i + 0.5) / n
+        ax.add_patch(plt.Rectangle((0.0, y - 0.4 / n), 0.012, 0.8 / n, color=palette[i % len(palette)], transform=ax.transAxes))
+        ax.text(0.025, y, (text[:110] + '…') if len(text) > 110 else text, fontsize=8, va='center', color='#333', transform=ax.transAxes)
+        ax.text(0.99, y, timeline[:24], fontsize=8, va='center', ha='right', fontweight='bold', color='#1B3A6B', transform=ax.transAxes)
     plt.tight_layout(pad=0.5)
-    buf = BytesIO(); fig.savefig(buf, format='png', dpi=200, bbox_inches='tight', pad_inches=0.08); plt.close(fig); buf.seek(0)
-    return buf
+    return _png(fig)
+
+
+def _set_text(slide, name: str, text: str) -> None:
+    """Replace the text of a named template shape, keeping the first run's formatting."""
+    for shape in slide.shapes:
+        if shape.name == name and shape.has_text_frame:
+            paras = shape.text_frame.paragraphs
+            for i, para in enumerate(paras):
+                for run in para.runs:
+                    run.text = ""
+            if paras and paras[0].runs:
+                paras[0].runs[0].text = text
+            elif paras:
+                paras[0].text = text
+            return
+
+
+def _populate_template_facts(slides, all_content: dict, summary_content: dict, reporting_year: int, bank_id: str) -> None:
+    gs = _DATA_INPUT.get("ghg_summary") or {}
+    d = _derived()
+    yoy = d.get("yoy_pct") or {}
+    hr = _DATA_INPUT.get("hr_metrics") or {}
+    fac = d.get("facilities") or {}
+
+    def pct(v, nd=2):
+        return f"{v:.{nd}f}%" if isinstance(v, (int, float)) else NOT_CAPTURED
+
+    def signed(v):
+        return f"{v:+.2f}%" if isinstance(v, (int, float)) else NOT_CAPTURED
+
+    pcaf = gs.get("avg_pcaf_data_quality")
+    pcaf_txt = f"{pcaf:.2f}" if isinstance(pcaf, (int, float)) else NOT_CAPTURED
+    if len(slides) >= 1:
+        s1 = slides[0]
+        _set_text(s1, "Text 1", f"{bank_id}  |  FY{reporting_year}")
+        _set_text(s1, "Text 20", "/5 (1 = best)")
+        _set_text(s1, "Text 42", f"Emissions {signed(yoy.get('total_tco2e'))} YoY")
+        _set_text(s1, "Text 49", f"Female {pct(hr.get('fte_female_pct'), 1)}, Training "
+                                 + (f"{hr['training_hours_per_fte']}h" if isinstance(hr.get("training_hours_per_fte"), (int, float)) else NOT_CAPTURED))
+        if not summary_content.get("top_recommendations"):
+            acts = _report_actions(all_content, 3)
+            for name, (text, _t) in zip(("Text 64", "Text 67", "Text 70"), acts):
+                _set_text(s1, name, text[:60])
+            for name in ("Text 64", "Text 67", "Text 70")[len(acts):]:
+                _set_text(s1, name, "—")
+    if len(slides) >= 2:
+        s2 = slides[1]
+        share = d.get("scope3_share_of_total_pct")
+        _set_text(s2, "Text 16", f"{pct(share)} of total emissions come from financed activities (Scope 3 Cat 15)."
+                  if isinstance(share, (int, float)) else NOT_CAPTURED)
+        _set_text(s2, "Text 20", str(fac.get("top_facilities_listed") or "—"))
+        _set_text(s2, "Text 25", f"{pcaf_txt}/5")
+        _set_text(s2, "Text 30", signed(yoy.get("total_tco2e")))
+    if len(slides) >= 3:
+        s3 = slides[2]
+        fte, trn = hr.get("fte_total"), hr.get("training_hours_per_fte")
+        _set_text(s3, "Text 9", f"{fte:,}" if isinstance(fte, (int, float)) else NOT_CAPTURED)
+        _set_text(s3, "Text 14", pct(hr.get("fte_female_pct")))
+        _set_text(s3, "Text 19", f"{trn} hrs" if isinstance(trn, (int, float)) else NOT_CAPTURED)
+        for name in ("Text 32", "Text 41", "Text 50"):
+            _set_text(s3, name, "See governance section")
+    if len(slides) >= 4:
+        _set_text(slides[3], "Text 1", "Recommended actions in this report")
+
+
+def _gen_pptx_social(all_content, plt, np):
+    """Social indicators from hr_metrics as a bar chart (the template's radar image carried sample values)."""
+    hr = _DATA_INPUT.get("hr_metrics") or {}
+    items = [("Female (%)", hr.get("fte_female_pct")), ("Female mgmt (%)", hr.get("fte_management_female_pct")),
+             ("Voluntary turnover (%)", hr.get("voluntary_turnover_pct")), ("Training (h/FTE)", hr.get("training_hours_per_fte")),
+             ("Hiring rate (%)", hr.get("hiring_rate_pct"))]
+    items = [(k, float(v)) for k, v in items if isinstance(v, (int, float))]
+    if not items:
+        return _gen_unavailable(plt, 'Social Performance', (4.2, 3.0))
+    fig, ax = plt.subplots(figsize=(4.2, 3.0))
+    fig.patch.set_facecolor('white')
+    labels, values = zip(*items)
+    bars = ax.barh(labels, values, color='#6C5CE7', height=0.55)
+    for b, v in zip(bars, values):
+        ax.text(v + max(values) * 0.01, b.get_y() + b.get_height() / 2, f'{v:g}', va='center', fontsize=8, fontweight='bold', color='#1B3A6B')
+    ax.invert_yaxis()
+    ax.set_xlim(0, max(values) * 1.2)
+    ax.set_title('Social Performance', fontsize=10, fontweight='bold', color='#1B3A6B', pad=6)
+    ax.spines['top'].set_visible(False); ax.spines['right'].set_visible(False)
+    ax.tick_params(labelsize=7)
+    plt.tight_layout(pad=0.4)
+    return _png(fig, 0.05)

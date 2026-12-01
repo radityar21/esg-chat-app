@@ -18,5 +18,6 @@ export const SUBSIDIARIES = [
   { id: 'sekuritas', name: 'BNS Sekuritas', short: 'Sekuritas', weight: 0.2, budget: 300, color: '#fbbf24' },
 ]
 
-export const totalGhg = () => BANK.scope1 + BANK.scope2Location + BANK.scope3Cat15
+// Same definition as the ETL and the report: Scope 2 market-based in the total
+export const totalGhg = () => BANK.scope1 + BANK.scope2Market + BANK.scope3Cat15
 export const financedShare = () => (BANK.scope3Cat15 / totalGhg()) * 100

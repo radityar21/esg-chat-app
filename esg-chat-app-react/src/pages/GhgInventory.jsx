@@ -46,7 +46,7 @@ export default function GhgInventory() {
       </PageHeader>
 
       <div className="grid grid-cols-4 gap-5 mb-6">
-        <Stat icon={Flame} label="Total inventory" value={t.total / 1e6} decimals={2} suffix=" MtCO2e" sub="Scope 1 + 2 + included Scope 3" tone="red" />
+        <Stat icon={Flame} label="Total inventory" value={t.total / 1e6} decimals={2} suffix=" MtCO2e" sub="Scope 1 + 2 (market) + measured Scope 3 (Cat 1-7 and 15)" tone="red" />
         <Stat icon={Scale} label="Financed emissions" value={t.finShare} decimals={1} suffix="%" sub="Scope 3 Cat 15 share of total" tone="purple" />
         <Stat icon={Database} label="Change vs base year" value={Math.abs(t.change)} decimals={1} prefix={t.change < 0 ? '−' : '+'} suffix="%" sub={`Base year ${BASE_YEAR}`} tone="teal" />
         <Stat icon={ClipboardCheck} label="Template completeness" value={cov} suffix="%" sub="Part 6 optional items covered" tone="blue" />
@@ -69,11 +69,11 @@ export default function GhgInventory() {
               <tbody>
                 {PART2.map((r) => (
                   <tr key={r.k} className="border-t border-white/[0.05] row-hover">
-                    <td className="px-6 py-2 text-white/85">{r.label}</td>
+                    <td className="px-6 py-2 text-white/85">{r.label}{r.k === 's2' && r.location != null && <span className="block text-xs text-white/40">Location-based {fmt(r.location)} (dual reporting, not in the total)</span>}</td>
                     <td className="px-6 py-2 text-right tabular-nums">{r.inc ? <span className={r.k === 'c15' ? 'text-accent-purple font-semibold' : 'text-white'}>{fmt(r.v)}</span> : <Pill tone="slate">{r.note ? 'not measured' : 'excluded'}</Pill>}</td>
                   </tr>
                 ))}
-                <tr className="border-t-2 border-white/15"><td className="px-6 py-3 font-semibold text-white">Total</td><td className="px-6 py-3 text-right font-semibold text-white tabular-nums">{fmt(t.total)}</td></tr>
+                <tr className="border-t-2 border-white/15"><td className="px-6 py-3 font-semibold text-white">Total<span className="block text-xs font-normal text-white/40">The ESG report total covers Scope 1 + 2 (market) + Scope 3 Cat 15 only.</span></td><td className="px-6 py-3 text-right font-semibold text-white tabular-nums">{fmt(t.total)}</td></tr>
               </tbody>
             </table>
           </Panel>

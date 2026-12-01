@@ -72,12 +72,33 @@ BANK_ID = "GENERIC_FI_001"
 # Base year for vs_base_year comparison
 BASE_YEAR = 2023
 
-# Revenue (external input — hardcoded for POC; in production, from reference table)
-# Unit: IDR billion
-REVENUE_IDR_BILLION = {
+# Revenue (intensity denominator). Unit: IDR billion.
+# Configurable without a code change: s3://esg-data-raw-<account>/config/revenue_idr_bn.json, e.g. {"2023": 85000, "2024": 92000}.
+# Years missing from the file fall back to the defaults below (the POC values).
+REVENUE_CONFIG_KEY = "config/revenue_idr_bn.json"
+REVENUE_IDR_BILLION_DEFAULT = {
     2023: 85000.0,   # IDR 85T revenue
     2024: 92000.0,   # IDR 92T revenue
 }
+
+
+def load_revenue(bucket: str = RAW_BUCKET, key: str = REVENUE_CONFIG_KEY) -> dict:
+    """Revenue per year from the S3 config file, falling back to the defaults. Logged so the run shows its source."""
+    revenue = dict(REVENUE_IDR_BILLION_DEFAULT)
+    try:
+        import json
+        import boto3
+        body = boto3.client("s3").get_object(Bucket=bucket, Key=key)["Body"].read()
+        for year, value in json.loads(body).items():
+            if float(value) > 0:
+                revenue[int(year)] = float(value)
+        print(f"Revenue from s3://{bucket}/{key}: {revenue}")
+    except Exception as exc:  # noqa: BLE001 - missing file is the normal POC case
+        print(f"Revenue config not used ({type(exc).__name__}); defaults: {revenue}")
+    return revenue
+
+
+REVENUE_IDR_BILLION = load_revenue()
 
 # =============================================================================
 # SCHEMA CONTRACTS

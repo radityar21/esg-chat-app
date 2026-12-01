@@ -40,6 +40,17 @@ from .rules import classify
 
 TERMINAL = {"SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED"}
 GOOD = {"PASS", "WARN"}
+TRUNCATION_INSTRUCTION = ("The previous answer was cut off at the output limit and could not be parsed. Return a compact section: "
+                          "at most 10 paragraphs, 3 tables, 3 charts and 4 actions, with short table cells.")
+
+
+def _offending_key(cls: dict[str, Any] | None) -> frozenset[float]:
+    return frozenset(round(float(v), 3) for v in ((cls or {}).get("offending_values") or []) if isinstance(v, (int, float)))
+
+
+def _only_numeric(cls: dict[str, Any]) -> bool:
+    rules = [str(e.get("rule", "")) for e in cls.get("fixable") or []]
+    return bool(rules) and all(r == "VAL-NUM-01" for r in rules)
 
 
 class SelfHealingSupervisor(DataSyncMixin):
@@ -209,7 +220,7 @@ class SelfHealingSupervisor(DataSyncMixin):
 
         assembly = (out.get("assembly_result") or {})
         if replaced:
-            assembly = self._reassemble(arn, doc, inp, included, replaced, by_tid)
+            assembly = self._reassemble(arn, doc, inp, included, replaced, by_tid, metrics)
         result = {"pipeline": "esg_report", "healed": healed, "unresolved": unresolved, "assembly_result": assembly,
                   "reassembled": bool(replaced), "notes": self._notes(doc), "budget": doc["budget"], **self._download_info(assembly)}
         doc["result"] = result
@@ -303,9 +314,16 @@ class SelfHealingSupervisor(DataSyncMixin):
             spent += cost
             doc["budget"]["spent_usd"] = round(doc["budget"]["spent_usd"] + cost, 5)
             if not (gen.get("content_s3_key") or gen.get("content_json")):
-                self.ledger.event(arn, doc, "regeneration_error", f"The model returned no usable content for {tid}.", section=tid)
+                truncated = bool(gen.get("truncated")) or gen.get("stop_reason") == "max_tokens"
+                self.ledger.event(arn, doc, "regeneration_error",
+                                  f"The model output for {tid} was cut off at the output limit; the next attempt asks for a shorter section."
+                                  if truncated else f"The model returned no usable content for {tid}.", section=tid, truncated=truncated)
                 self.aws.memory_record(memory_key(category, strategy), False, cost)
-                history.append({"attempt": attempts, "strategy": strategy, "model": spec["model"], "outcome": "NO_CONTENT", "cost_usd": round(cost, 5)})
+                history.append({"attempt": attempts, "strategy": strategy, "model": spec["model"],
+                                "outcome": "TRUNCATED" if truncated else "NO_CONTENT", "cost_usd": round(cost, 5)})
+                if truncated:
+                    cls = {**cls, "instructions": list(cls.get("instructions") or []) + [TRUNCATION_INSTRUCTION]}
+                    cls["instructions"] = list(dict.fromkeys(cls["instructions"]))
                 continue
             if gen.get("content_json") and not gen.get("content_s3_key"):
                 # inline fallback (S3 write failed in SectionGenFn): persist so validation and assembly can read it
@@ -323,11 +341,19 @@ class SelfHealingSupervisor(DataSyncMixin):
             entry = self._entry(tid, fw, full_id, gen, val, warn=outcome not in GOOD)
             if outcome in GOOD:
                 return {"status": "healed", "attempts": attempts, "final_outcome": outcome, "entry": entry, "strategies": history, "spent_usd": round(spent, 5)}
+            prev_offending = _offending_key(cls)
             cls = classify(val)
             last_val = val
             explanations = cls["explanations"]
             if not cls["needs_repair"]:  # only data issues left: another regeneration cannot help
                 stop_reason = "only source-data problems remain"
+                break
+            if prev_offending and _offending_key(cls) == prev_offending and _only_numeric(cls):
+                # the same untraceable numbers came back after a numbers-only repair: the model keeps needing a figure
+                # that DATA INPUT does not contain, so more money on regeneration will not help
+                stop_reason = "the same untraceable numbers came back; they are not in the source data, so a person has to decide"
+                self.ledger.event(arn, doc, "repair_stopped", f"Stopped repairing {tid}: {stop_reason}.", section=tid,
+                                  values=sorted(prev_offending)[:8])
                 break
             category = categorize(cls["fixable"])  # the failure may have changed kind: re-plan
         status = "source_data" if (cls.get("data_issues")) else "unresolved"
@@ -378,7 +404,8 @@ class SelfHealingSupervisor(DataSyncMixin):
             pass
 
     def _reassemble(self, arn: str, doc: dict[str, Any], inp: dict[str, Any], included: list[dict[str, Any]],
-                    replaced: dict[str, dict[str, Any]], by_tid: dict[str, dict[str, Any]]) -> dict[str, Any]:
+                    replaced: dict[str, dict[str, Any]], by_tid: dict[str, dict[str, Any]],
+                    metrics: dict[str, Any] | None = None) -> dict[str, Any]:
         sections: list[dict[str, Any]] = []
         seen: set[str] = set()
         for e in included:
@@ -392,7 +419,7 @@ class SelfHealingSupervisor(DataSyncMixin):
         res = self.aws.lambda_invoke(self.s.assembly_function, {
             "sections": sections, "output_bucket": inp.get("output_bucket", self.s.output_bucket), "reporting_year": inp["reporting_year"],
             "bank_id": inp.get("bank_id", self.s.bank_id), "framework": inp.get("framework", "MULTI_FRAMEWORK"),
-            "execution_id": arn, "generation_timestamp": iso(self.aws.now())})
+            "execution_id": arn, "generation_timestamp": iso(self.aws.now()), "data_input": metrics})
         self.ledger.event(arn, doc, "reassembled", "A corrected report was assembled.", s3_path=res.get("s3_path"))
         return res
 

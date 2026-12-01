@@ -29,7 +29,7 @@ GLUE_JOBS = {  # job name -> script
     "esg-etl-scope3-pcaf": "glue_job_scope3_pcaf.py", "esg-etl-aggregation": "glue_job_aggregation.py",
 }
 # name, folder, memory MB, timeout s
-LAMBDAS = [("esg-validate-input", "validate_input", 256, 30), ("esg-athena-query", "athena_query", 512, 60), ("esg-section-gen", "section_gen", 1024, 240),
+LAMBDAS = [("esg-validate-input", "validate_input", 256, 30), ("esg-athena-query", "athena_query", 512, 120), ("esg-section-gen", "section_gen", 1024, 240),
            ("esg-validation", "validation", 512, 60), ("esg-filter-sections", "filter_sections", 256, 30), ("esg-assembly-doc", "assembly_doc", 1024, 120)]
 
 

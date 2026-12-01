@@ -515,7 +515,8 @@
         "bank_id.$": "$.validation.validated_input.bank_id",
         "framework.$": "$.validation.validated_input.framework",
         "execution_id.$": "$$.Execution.Id",
-        "generation_timestamp.$": "$$.State.EnteredTime"
+        "generation_timestamp.$": "$$.State.EnteredTime",
+        "data_input.$": "$.athena_query_result"
       },
       "ResultPath": "$.assembly_result",
       "Next": "NotifyCompletion",

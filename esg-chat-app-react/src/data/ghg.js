@@ -18,7 +18,7 @@ export const PART1 = [
 // Part 2 — rows: key, label, group, value (tCO2e), baseYear, included
 export const PART2 = [
   { k: 's1', label: 'Scope 1 · Direct emissions', group: 'Scope 1', v: BANK.scope1, base: 13900, inc: true },
-  { k: 's2', label: 'Scope 2 · Purchased electricity (location-based)', group: 'Scope 2', v: BANK.scope2Location, base: 44100, inc: true },
+  { k: 's2', label: 'Scope 2 · Purchased electricity (market-based)', group: 'Scope 2', v: BANK.scope2Market, base: 35300, inc: true, location: BANK.scope2Location },
   { k: 'c1', label: 'Cat 1 · Purchased goods and services', group: 'Upstream', v: 18200, base: 19800, inc: true },
   { k: 'c2', label: 'Cat 2 · Capital goods', group: 'Upstream', v: 6400, base: 7100, inc: true },
   { k: 'c3', label: 'Cat 3 · Fuel- and energy-related activities', group: 'Upstream', v: 7900, base: 8600, inc: true },
@@ -85,7 +85,7 @@ export const TREND = [
   { year: 2022, s12: 58000, fin: 6050000 },
   { year: 2023, s12: 56200, fin: 5880000 },
   { year: 2024, s12: 53400, fin: 5640000 },
-  { year: 2025, s12: BANK.scope1 + BANK.scope2Location, fin: BANK.scope3Cat15 },
+  { year: 2025, s12: BANK.scope1 + BANK.scope2Market, fin: BANK.scope3Cat15 },
 ]
 
 export const totals = () => {

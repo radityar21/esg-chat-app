@@ -66,13 +66,15 @@ def asset_class_for(loan_type: str, sector: str) -> str:
     return "corp"
 
 
-# ── Emission factors used to split Scope 1 by gas (IPCC 2006 stationary combustion defaults) ──────
+# ── Scope 1 emission factors: the SAME values the Scope 1 Glue job applies (glue_jobs/glue_job_scope1_ghg.py) ──
 # kg per GJ (natural gas) / kg per litre (diesel). CO2e conversion uses AR6 GWP100 (fossil CH4, N2O).
+# Keep these two places in sync: the report methodology table and the web gas split read them from here.
 GWP = {"CH4": 29.8, "N2O": 273.0}
 SCOPE1_GAS_FACTORS = {
-    "natural_gas_per_gj": {"CO2": 56.10, "CH4": 0.0010, "N2O": 0.0001},
-    "diesel_per_litre": {"CO2": 2.6710, "CH4": 0.00029, "N2O": 0.00003308},
+    "natural_gas_per_gj": {"CO2": 56.10, "CH4": 0.001, "N2O": 0.0001},      # IPCC 2006 Vol 2 Tables 2.2 / 2.3
+    "diesel_per_litre": {"CO2": 2.53763, "CH4": 0.0000097, "N2O": 0.000121},  # DEFRA 2025 Annex 3
 }
+SCOPE1_FACTOR_SOURCES = {"natural_gas_per_gj": "IPCC 2006 Vol 2 (Tables 2.2, 2.3)", "diesel_per_litre": "DEFRA 2025 (Annex 3)"}
 
 # ── Operational Scope 3 (categories 1-7) default spend/activity-based factors ──────────────────────
 SCOPE3_OPERATIONAL_CATEGORIES = {
