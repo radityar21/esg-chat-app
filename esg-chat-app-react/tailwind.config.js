@@ -23,7 +23,7 @@ export default {
         // Theme colours are CSS variables (src/index.css): "white" is the foreground ink and "dark-*" the surfaces, so the
         // same classes render the dark theme and the light theme. ink / snow are fixed colours for text on accent fills.
         white: 'rgb(var(--c-fg) / <alpha-value>)',
-        ink: '#0a0e1a',
+        ink: 'rgb(var(--c-ink) / <alpha-value>)', // text/icons on accent fills: dark in the dark theme, white in the light theme
         snow: '#ffffff',
         dark: {
           900: 'rgb(var(--c-d900) / <alpha-value>)',

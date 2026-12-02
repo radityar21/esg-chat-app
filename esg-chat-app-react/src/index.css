@@ -9,6 +9,7 @@
   --c-blue: 79 140 247; --c-teal: 6 214 160; --c-purple: 124 92 252; --c-cyan: 34 211 238;
   --c-green: 6 214 160; --c-amber: 251 191 36; --c-red: 239 68 68; --c-esgteal: 20 184 166;
   --c-tooltip: 13 18 37;
+  --c-ink: 10 14 26;
 }
 /* Light: slate ink on near-white surfaces; the same accents, darkened just enough to read as text on white */
 html.light {
@@ -17,6 +18,7 @@ html.light {
   --c-blue: 37 99 235; --c-teal: 4 150 112; --c-purple: 109 77 240; --c-cyan: 8 145 178;
   --c-green: 4 150 112; --c-amber: 180 110 8; --c-red: 220 38 38; --c-esgteal: 13 148 136;
   --c-tooltip: 255 255 255;
+  --c-ink: 255 255 255;
 }
 
 @layer base {

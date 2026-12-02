@@ -231,7 +231,7 @@ export default function Chat({ seed, onSeedUsed }) {
         <div className="absolute inset-0 bg-gradient-to-r from-dark-900 via-dark-900/90 to-dark-900/60" />
         <div className="relative flex items-center gap-4">
           <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-accent-blue to-accent-teal flex items-center justify-center shadow-lg">
-            <Sparkles className="w-5 h-5 text-white" />
+            <Sparkles className="w-5 h-5 text-snow" />
           </div>
           <div className="flex-1">
             <div className="eyebrow text-accent-teal mb-0.5">Workspace · Assistant</div>
