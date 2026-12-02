@@ -2,6 +2,23 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Theme tokens (space-separated RGB so Tailwind can add opacity). Dark = the original v3 look. */
+:root, html.dark {
+  --c-fg: 255 255 255;
+  --c-d900: 10 14 26; --c-d800: 13 18 37; --c-d700: 17 24 48; --c-d600: 26 34 64; --c-d500: 36 48 85; --c-d400: 45 58 102;
+  --c-blue: 79 140 247; --c-teal: 6 214 160; --c-purple: 124 92 252; --c-cyan: 34 211 238;
+  --c-green: 6 214 160; --c-amber: 251 191 36; --c-red: 239 68 68; --c-esgteal: 20 184 166;
+  --c-tooltip: 13 18 37;
+}
+/* Light: slate ink on near-white surfaces; the same accents, darkened just enough to read as text on white */
+html.light {
+  --c-fg: 15 23 42;
+  --c-d900: 244 246 250; --c-d800: 255 255 255; --c-d700: 238 241 246; --c-d600: 226 232 240; --c-d500: 203 213 225; --c-d400: 148 163 184;
+  --c-blue: 37 99 235; --c-teal: 4 150 112; --c-purple: 109 77 240; --c-cyan: 8 145 178;
+  --c-green: 4 150 112; --c-amber: 180 110 8; --c-red: 220 38 38; --c-esgteal: 13 148 136;
+  --c-tooltip: 255 255 255;
+}
+
 @layer base {
   body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
@@ -150,18 +167,23 @@
 /* ═══════════════ Executive design system (v3) ═══════════════ */
 @layer components {
   .panel {
-    background: linear-gradient(145deg, rgba(255,255,255,0.045), rgba(255,255,255,0.015));
-    border: 1px solid rgba(255,255,255,0.08);
+    background: linear-gradient(145deg, rgb(var(--c-fg) / 0.045), rgb(var(--c-fg) / 0.015));
+    border: 1px solid rgb(var(--c-fg) / 0.08);
     border-radius: 1.25rem;
     backdrop-filter: blur(20px);
     box-shadow: 0 10px 40px rgba(0,0,0,0.35);
+  }
+  html.light .panel {
+    background: #ffffff;
+    border-color: rgb(15 23 42 / 0.08);
+    box-shadow: 0 1px 2px rgba(15,23,42,0.05), 0 6px 20px rgba(15,23,42,0.05);
   }
   .eyebrow {
     font-size: 10.5px;
     letter-spacing: 0.16em;
     text-transform: uppercase;
     font-weight: 600;
-    color: rgba(255,255,255,0.45);
+    color: rgb(var(--c-fg) / 0.45);
   }
   .text-gradient {
     background: linear-gradient(90deg, #4f8cf7, #06d6a0);
@@ -174,9 +196,18 @@
     background: linear-gradient(90deg, transparent, rgba(6,214,160,0.5), transparent);
     animation: scan 1.6s linear infinite;
   }
-  .row-hover:hover { background: rgba(255,255,255,0.035); }
+  .row-hover:hover { background: rgb(var(--c-fg) / 0.035); }
 }
 @keyframes scan { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 @keyframes ticker { from { transform: translateY(8px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 .ticker-in { animation: ticker 0.35s ease-out; }
 input[type='range'] { height: 4px; }
+
+/* ─── Light theme: charts and inline SVG that hard-code white ink (attributes cannot use CSS variables) ─── */
+html.light [stroke^="rgba(255,255,255"], html.light [stroke^="rgba(255, 255, 255"] { stroke: rgba(15, 23, 42, 0.12); }
+html.light [fill^="rgba(255,255,255"], html.light [fill^="rgba(255, 255, 255"] { fill: rgba(15, 23, 42, 0.55); }
+html.light .recharts-cartesian-grid line { stroke: rgba(15, 23, 42, 0.08); }
+html.light .recharts-default-legend .recharts-legend-item-text { color: rgba(15, 23, 42, 0.7) !important; }
+html.light .shadow-glass, html.light .shadow-glass-sm { box-shadow: 0 1px 3px rgba(15,23,42,0.08), 0 4px 16px rgba(15,23,42,0.05); }
+html.light .shadow-neon-blue { box-shadow: 0 4px 14px rgba(37, 99, 235, 0.18); }
+html.light ::selection { background: rgba(37, 99, 235, 0.18); }

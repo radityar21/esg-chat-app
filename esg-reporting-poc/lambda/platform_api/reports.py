@@ -23,19 +23,31 @@ def _presign(path: str) -> str | None:
     return common.client("s3").generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=3600)
 
 
-def history(params: dict[str, Any], sfn: Any = None, presign: Any = None) -> dict[str, Any]:
+def history(params: dict[str, Any], sfn: Any = None, presign: Any = None, ledger: Any = None) -> dict[str, Any]:
     try:
         limit = max(1, min(int(params.get("limit", 10)), 20))
     except (TypeError, ValueError):
         raise ValueError("limit must be a number") from None
     sfn = sfn or common.client("stepfunctions")
     presign = presign or _presign
+    ledger = ledger or (lambda name: common.s3_get(f"agent-ledger/{name}.json"))
     rows: list[dict[str, Any]] = []
     for status in STATUSES:
         for ex in sfn.list_executions(stateMachineArn=_sm_arn(), statusFilter=status, maxResults=limit).get("executions", []):
             row: dict[str, Any] = {"execution_id": ex["name"], "status": status, "start_time": ex["startDate"].isoformat(), "framework": "", "reporting_year": 0}
             if ex.get("stopDate"):
                 row["duration_seconds"] = int((ex["stopDate"] - ex["startDate"]).total_seconds())
+                row["pipeline_seconds"] = row["duration_seconds"]
+                try:  # add the agent's part (review, repair, re-assemble) from its ledger
+                    from .progress import run_timing
+
+                    t = run_timing(ledger(ex["name"]) or {}, ex["startDate"], ex["stopDate"])
+                    if t["total_seconds"] is not None:
+                        row["duration_seconds"] = t["total_seconds"]
+                    row["agent_seconds"] = t["agent_seconds"]
+                    row["agent_running"] = t["agent_running"]
+                except Exception:  # noqa: BLE001 - the Step Functions duration is still a useful lower bound
+                    pass
             try:
                 d = sfn.describe_execution(executionArn=ex["executionArn"])
                 inp = json.loads(d.get("input") or "{}")

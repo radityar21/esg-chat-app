@@ -113,7 +113,48 @@ def _ev(doc: dict[str, Any], *types: str) -> list[dict[str, Any]]:
     return [e for e in doc.get("events", []) if e.get("type") in types]
 
 
-def agent_steps(pipeline: str, doc: dict[str, Any], sfn_status: str, child: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+def _ts(v: Any) -> datetime | None:
+    if isinstance(v, datetime):
+        return v
+    try:
+        return datetime.fromisoformat(str(v)) if v else None
+    except ValueError:
+        return None
+
+
+def _secs(a: Any, b: Any) -> int | None:
+    ta, tb = _ts(a), _ts(b)
+    return max(0, int((tb - ta).total_seconds())) if ta and tb else None
+
+
+FINAL_EVENTS = ("completed", "escalated", "failed", "pipeline_succeeded", "sync_done")
+
+
+def run_timing(doc: dict[str, Any], sfn_start: Any, sfn_stop: Any) -> dict[str, Any]:
+    """End-to-end duration of a run: the Step Functions part plus what the agent did after it (review, repair,
+    re-assemble). The Step Functions stop time alone left out the repair, often the longest part. Pure function."""
+    final = _ev(doc, *FINAL_EVENTS) if doc.get("status") in TERMINAL_AGENT else []
+    end = final[-1]["ts"] if final else None
+    stop = _ts(sfn_stop)
+    if end and stop and _ts(end) < stop:
+        end = None
+    rep = _ev(doc, "repair_started", "regenerating")
+    asm = _ev(doc, "reassembling")
+    asm_done = _ev(doc, "reassembled")
+    repair_end = asm[0]["ts"] if asm else end
+    return {
+        "ended_at": _iso(end) if end else _iso(sfn_stop),
+        "total_seconds": _secs(sfn_start, end or sfn_stop),
+        "pipeline_seconds": _secs(sfn_start, sfn_stop),
+        "agent_seconds": _secs(sfn_stop, end) if end else None,
+        "repair_seconds": _secs(rep[0]["ts"], repair_end) if rep and repair_end else None,
+        "assembly_seconds": _secs(asm[0]["ts"], asm_done[-1]["ts"]) if asm and asm_done else None,
+        "agent_running": doc.get("status") not in TERMINAL_AGENT and bool(stop),
+    }
+
+
+def agent_steps(pipeline: str, doc: dict[str, Any], sfn_status: str, child: dict[str, Any] | None = None,
+                sfn_stop: Any = None) -> list[dict[str, Any]]:
     """Steps the AgentCore orchestrator performs after (or around) the inner pipeline. Pure function."""
     st = doc.get("status") or "pending"
     terminal_sfn = sfn_status in ("SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED")
@@ -121,8 +162,9 @@ def agent_steps(pipeline: str, doc: dict[str, Any], sfn_status: str, child: dict
     res = doc.get("result") or {}
     steps: list[dict[str, Any]] = []
 
-    def step(key: str, label: str, status: str, detail: str | None = None, at: str | None = None) -> None:
-        steps.append({"key": key, "label": label, "status": status, "detail": detail, "started_at": at, "ended_at": None})
+    def step(key: str, label: str, status: str, detail: str | None = None, at: str | None = None, end: str | None = None) -> None:
+        steps.append({"key": key, "label": label, "status": status, "detail": detail, "started_at": at,
+                      "ended_at": end if status in ("done", "warning", "failed", "skipped") else None})
 
     if sfn_status in ("FAILED", "TIMED_OUT", "ABORTED"):
         restarted = _ev(doc, "pipeline_restarted")
@@ -142,18 +184,26 @@ def agent_steps(pipeline: str, doc: dict[str, Any], sfn_status: str, child: dict
                              ("reassemble", "Agent: re-assemble the report"), ("ready", "Report ready")):
                 step(k, label, "pending")
             return steps
+        final = _ev(doc, *FINAL_EVENTS)
+        final_ts = final[-1]["ts"] if final else None
+        reasm_start = _ev(doc, "reassembling")
+        reasm_done = _ev(doc, "reassembled")
+        started_repair = _ev(doc, "repair_started") or regen
         step("review", "Agent: review the validation results", "done" if review else ("running" if not done_agent else "skipped"),
-             (review[-1]["message"] if review else None), review[-1]["ts"] if review else None)
+             (review[-1]["message"] if review else None), _iso(sfn_stop) if sfn_stop else (review[-1]["ts"] if review else None),
+             review[-1]["ts"] if review else None)
         if review and not todo:
             step("repair", "Agent: repair failed sections", "skipped", "every section passed")
         elif regen or todo:
             detail = f"{healed} repaired" + (f" · {unresolved} need review" if unresolved else "") + f" · {len(regen)} attempt(s)"
             step("repair", "Agent: repair failed sections", ("warning" if unresolved else "done") if done_agent else "running", detail,
-                 regen[0]["ts"] if regen else None)
+                 started_repair[0]["ts"] if started_repair else None,
+                 reasm_start[0]["ts"] if reasm_start else final_ts)
         else:
             step("repair", "Agent: repair failed sections", "pending")
         reasm = _ev(doc, "reassembled", "reassembling")
-        step("reassemble", "Agent: re-assemble the report", "done" if _ev(doc, "reassembled") else ("running" if reasm else ("skipped" if done_agent else "pending")))
+        step("reassemble", "Agent: re-assemble the report", "done" if reasm_done else ("running" if reasm else ("skipped" if done_agent else "pending")),
+             None, reasm_start[0]["ts"] if reasm_start else None, reasm_done[-1]["ts"] if reasm_done else None)
         step("ready", "Report ready", ("warning" if st == "escalated" else "done") if done_agent else "pending",
              "download available" if res.get("download_url") else None)
         return steps
@@ -222,7 +272,10 @@ def progress(execution_id: str, sfn: Any = None, get: Callable[[str], Any] | Non
                 child = progress(cid, sfn, get, depth + 1)
             except Exception:  # noqa: BLE001 - the parent progress must still render
                 child = None
-    steps += agent_steps(pipeline, doc, sfn_status, child)
-    return {"execution_id": execution_id, "pipeline": pipeline, "sfn_status": sfn_status, "status": overall(sfn_status, doc, child),
+    steps += agent_steps(pipeline, doc, sfn_status, child, d.get("stopDate"))
+    timing = run_timing(doc, d.get("startDate"), d.get("stopDate"))
+    status = overall(sfn_status, doc, child)
+    return {"execution_id": execution_id, "pipeline": pipeline, "sfn_status": sfn_status, "status": status,
             "params": {k: v for k, v in json.loads(d.get("input") or "{}").items() if k != "section_templates"} if depth == 0 else None, "started_at": _iso(d.get("startDate")),
-            "stopped_at": _iso(d.get("stopDate")), "steps": steps, "child": child}
+            # end of the whole run (agent included), not the Step Functions stop time
+            "stopped_at": timing["ended_at"] if status in TERMINAL_AGENT else None, "timing": timing, "steps": steps, "child": child}

@@ -26,14 +26,16 @@ Design choices:
 
 from __future__ import annotations
 
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from .aws import AwsGateway, iso, short_id
 from .config import Settings
 from .datasync import DataSyncMixin
 from .diagnose import diagnose
-from .strategies import CANDIDATES, STRATEGIES, build_correction, categorize, choose, cost_usd, memory_key, sanitize_hint
+from .strategies import CANDIDATES, SCRUB_CATEGORIES, STRATEGIES, build_correction, categorize, choose, cost_usd, memory_key, sanitize_hint
 from .ledger import Ledger
 from .pipelines import build_input, section_name_to_id, state_machine_for
 from .rules import classify
@@ -42,6 +44,15 @@ TERMINAL = {"SUCCEEDED", "FAILED", "TIMED_OUT", "ABORTED"}
 GOOD = {"PASS", "WARN"}
 TRUNCATION_INSTRUCTION = ("The previous answer was cut off at the output limit and could not be parsed. Return a compact section: "
                           "at most 10 paragraphs, 3 tables, 3 charts and 4 actions, with short table cells.")
+
+
+def _failure_key(val: dict[str, Any] | None) -> tuple[frozenset[str], frozenset[float]]:
+    """What failed: the rules and the untraceable figures. Same key twice in a row = the repair made no progress."""
+    val = val or {}
+    rules = frozenset(str(e.get("rule", "")) for e in (val.get("errors") or []) if e.get("rule"))
+    vals = frozenset(round(float(f["value"]), 3) for f in ((val.get("numeric_results") or {}).get("failures") or [])
+                     if isinstance(f.get("value"), (int, float)))
+    return rules, vals
 
 
 def _offending_key(cls: dict[str, Any] | None) -> frozenset[float]:
@@ -59,6 +70,9 @@ class SelfHealingSupervisor(DataSyncMixin):
         self.s = settings
         self.ledger = Ledger(aws, settings)
         self.sleep = sleep
+        self._lock = threading.RLock()
+        self._doc: dict[str, Any] = {}
+        self._budget: dict[str, Any] = {}
 
     # ── start ──────────────────────────────────────────────────────────────────────────────────
     def start(self, pipeline: str, params: dict[str, Any], *, subsidiary: str = "bank", requested_by: str = "agent",
@@ -201,9 +215,19 @@ class SelfHealingSupervisor(DataSyncMixin):
 
         healed, unresolved = [], []
         replaced: dict[str, dict[str, Any]] = {}
-        doc["budget"] = {"limit_usd": self.s.run_budget_usd, "spent_usd": 0.0}
-        for item in todo:
-            res = self._repair_section(arn, doc, inp, metrics, item)
+        doc["budget"] = {"limit_usd": self.s.run_budget_usd, "spent_usd": 0.0, "reserved_usd": 0.0}
+        self._doc, self._budget = doc, doc["budget"]
+        if todo:
+            self._ev(arn, doc, "repair_started", f"Repairing {len(todo)} section(s), up to {max(1, self.s.repair_parallelism)} at a time.",
+                     to_repair=[x["tid"] for x in todo])
+        workers = max(1, min(self.s.repair_parallelism, len(todo) or 1))
+        if workers == 1:
+            results = [self._repair_section(arn, doc, inp, metrics, item) for item in todo]
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(lambda it: self._repair_section(arn, doc, inp, metrics, it), todo))
+        doc["budget"].pop("reserved_usd", None)
+        for item, res in zip(todo, results):
             doc["sections"][item["tid"]].update({k: res[k] for k in ("status", "attempts", "final_outcome")})
             doc["sections"][item["tid"]].update({k: res[k] for k in ("strategies", "spent_usd", "stop_reason") if k in res})
             if res["status"] == "healed":
@@ -258,7 +282,7 @@ class SelfHealingSupervisor(DataSyncMixin):
         if item["action"] == "revalidate" and last_sr.get("content_s3_key"):
             val = self._validate(arn, inp, metrics, fw, last_sr, full_id, retry_count=1)
             outcome = val["validation_outcome"]
-            self.ledger.event(arn, doc, "revalidated", f"Re-validated {tid}: {outcome}.", section=tid, outcome=outcome)
+            self._ev(arn, doc, "revalidated", f"Re-validated {tid}: {outcome}.", section=tid, outcome=outcome)
             if outcome in GOOD:
                 return {"status": "healed", "attempts": 0, "final_outcome": outcome, "entry": self._entry(tid, fw, full_id, last_sr, val)}
             cls = classify(val)
@@ -274,12 +298,17 @@ class SelfHealingSupervisor(DataSyncMixin):
         attempts, tried, spent, usage, stop_reason = 0, set(), 0.0, None, None
         history: list[dict[str, Any]] = []
         category = categorize(cls.get("fixable") or [], item["action"])
+        prev_fail = _failure_key(last_val)
         while attempts < self.s.max_correction_attempts:
-            memory = self.aws.memory_stats([memory_key(category, name) for name, _ in CANDIDATES[category]])
-            pick = choose(category, tried, memory, usage, spent, doc["budget"]["spent_usd"], self.s.section_budget_usd, self.s.run_budget_usd)
+            with self._lock:  # budget is shared by sections repaired in parallel: reserve before spending
+                memory = self.aws.memory_stats([memory_key(category, name) for name, _ in CANDIDATES[category]])
+                committed = doc["budget"]["spent_usd"] + doc["budget"].get("reserved_usd", 0.0)
+                pick = choose(category, tried, memory, usage, spent, committed, self.s.section_budget_usd, self.s.run_budget_usd)
+                if "stop" not in pick:
+                    doc["budget"]["reserved_usd"] = round(doc["budget"].get("reserved_usd", 0.0) + pick["cost"], 5)
             if "stop" in pick:
                 stop_reason = pick["stop"]
-                self.ledger.event(arn, doc, "repair_stopped", f"Stopped repairing {tid}: {stop_reason}.", section=tid)
+                self._ev(arn, doc, "repair_stopped", f"Stopped repairing {tid}: {stop_reason}.", section=tid)
                 break
             strategy = pick["strategy"]
             tried.add(strategy)
@@ -289,76 +318,128 @@ class SelfHealingSupervisor(DataSyncMixin):
             if spec["critic"]:
                 hint = sanitize_hint(self.aws.llm_hint(self._critic_prompt(tid, last_val, cls)) or "") or None
                 spent += 0.002
-                doc["budget"]["spent_usd"] += 0.002
+                with self._lock:
+                    doc["budget"]["spent_usd"] += 0.002
             correction = build_correction(strategy, attempts, cls, metrics, hint)
+            if spec.get("mode") and last_sr.get("content_s3_key"):
+                correction.update({"content_s3_key": last_sr["content_s3_key"], "content_s3_bucket": last_sr.get("content_s3_bucket", self.s.output_bucket)})
             first_failed = (last_val or {}).get("errors") or []
             why = (f"{round(pick['p'] * 100)}% expected to work" + (", based on earlier runs" if pick["learned"] else "")
                    + f", about ${pick['cost']:.3f}")
-            self.ledger.event(arn, doc, "regenerating",
-                              f"Attempt {attempts} for {tid}: {spec['label']} ({why}).",
-                              section=tid, rules=[e.get("rule") for e in first_failed], attempt=attempts, strategy=strategy,
-                              model=spec["model"], category=category)
+            self._ev(arn, doc, "regenerating", f"Attempt {attempts} for {tid}: {spec['label']} ({why}).",
+                     section=tid, rules=[e.get("rule") for e in first_failed], attempt=attempts, strategy=strategy,
+                     model=spec["model"], category=category)
             if last_sr.get("content_s3_key") and attempts == 1:
                 self._archive(last_sr, eid, full_id)
-            try:
-                gen = self.aws.lambda_invoke(self.s.section_gen_function, {
-                    "section_id": tid, "framework": fw, "reporting_year": year, "metrics_json": metrics,
-                    "kb_id": inp.get("kb_id", self.s.kb_id), "execution_id": arn, "correction": correction,
-                    "language": inp.get("language", "en")})
-            except Exception as exc:  # noqa: BLE001
-                self.ledger.event(arn, doc, "regeneration_error", f"Generation of {tid} failed: {str(exc)[:200]}", section=tid)
+            gen, cost = self._generate(arn, inp, metrics, tid, fw, year, correction, spec, pick)
+            spent += cost
+            if gen is None:
                 history.append({"attempt": attempts, "strategy": strategy, "model": spec["model"], "outcome": "ERROR", "cost_usd": 0.0})
                 continue
             usage = gen.get("token_usage") or usage
-            cost = cost_usd(spec["model"], int((gen.get("token_usage") or {}).get("input", 0)), int((gen.get("token_usage") or {}).get("output", 0))) if gen.get("token_usage") else pick["cost"]
-            spent += cost
-            doc["budget"]["spent_usd"] = round(doc["budget"]["spent_usd"] + cost, 5)
             if not (gen.get("content_s3_key") or gen.get("content_json")):
                 truncated = bool(gen.get("truncated")) or gen.get("stop_reason") == "max_tokens"
-                self.ledger.event(arn, doc, "regeneration_error",
-                                  f"The model output for {tid} was cut off at the output limit; the next attempt asks for a shorter section."
-                                  if truncated else f"The model returned no usable content for {tid}.", section=tid, truncated=truncated)
-                self.aws.memory_record(memory_key(category, strategy), False, cost)
+                self._ev(arn, doc, "regeneration_error",
+                         f"The model output for {tid} was cut off at the output limit; the next attempt asks for a shorter section."
+                         if truncated else f"The model returned no usable content for {tid}.", section=tid, truncated=truncated)
+                with self._lock:
+                    self.aws.memory_record(memory_key(category, strategy), False, cost)
                 history.append({"attempt": attempts, "strategy": strategy, "model": spec["model"],
                                 "outcome": "TRUNCATED" if truncated else "NO_CONTENT", "cost_usd": round(cost, 5)})
                 if truncated:
                     cls = {**cls, "instructions": list(cls.get("instructions") or []) + [TRUNCATION_INSTRUCTION]}
                     cls["instructions"] = list(dict.fromkeys(cls["instructions"]))
                 continue
-            if gen.get("content_json") and not gen.get("content_s3_key"):
-                # inline fallback (S3 write failed in SectionGenFn): persist so validation and assembly can read it
-                key = f"sections/{eid}/{full_id}.json"
-                self.aws.s3_put_json(self.s.output_bucket, key, gen["content_json"])
-                gen.update({"content_s3_key": key, "content_s3_bucket": self.s.output_bucket})
+            gen = self._persist(gen, eid, full_id)
             last_sr = gen
             val = self._validate(arn, inp, metrics, fw, gen, gen.get("section_id", full_id), retry_count=attempts)
             outcome = val["validation_outcome"]
-            self.aws.memory_record(memory_key(category, strategy), outcome in GOOD, cost)  # learn: did this strategy work for this kind of failure?
+            with self._lock:
+                self.aws.memory_record(memory_key(category, strategy), outcome in GOOD, cost)  # learn: did this strategy work?
             history.append({"attempt": attempts, "strategy": strategy, "model": spec["model"], "category": category, "outcome": outcome,
                             "cost_usd": round(cost, 5), "rules": [e.get("rule") for e in val.get("errors", [])]})
-            self.ledger.event(arn, doc, "revalidated", f"{tid} after attempt {attempts}: {outcome}.", section=tid, outcome=outcome,
-                              rules=[e.get("rule") for e in val.get("errors", [])])
+            self._ev(arn, doc, "revalidated", f"{tid} after attempt {attempts}: {outcome}.", section=tid, outcome=outcome,
+                     rules=[e.get("rule") for e in val.get("errors", [])])
             entry = self._entry(tid, fw, full_id, gen, val, warn=outcome not in GOOD)
             if outcome in GOOD:
                 return {"status": "healed", "attempts": attempts, "final_outcome": outcome, "entry": entry, "strategies": history, "spent_usd": round(spent, 5)}
-            prev_offending = _offending_key(cls)
             cls = classify(val)
             last_val = val
             explanations = cls["explanations"]
             if not cls["needs_repair"]:  # only data issues left: another regeneration cannot help
                 stop_reason = "only source-data problems remain"
                 break
-            if prev_offending and _offending_key(cls) == prev_offending and _only_numeric(cls):
-                # the same untraceable numbers came back after a numbers-only repair: the model keeps needing a figure
-                # that DATA INPUT does not contain, so more money on regeneration will not help
-                stop_reason = "the same untraceable numbers came back; they are not in the source data, so a person has to decide"
-                self.ledger.event(arn, doc, "repair_stopped", f"Stopped repairing {tid}: {stop_reason}.", section=tid,
-                                  values=sorted(prev_offending)[:8])
+            fail = _failure_key(val)
+            if fail == prev_fail:
+                # the same rules failed on the same figures again: another attempt is unlikely to help
+                stop_reason = "the same problem came back after the repair"
+                self._ev(arn, doc, "repair_stopped", f"Stopped repairing {tid}: {stop_reason}.", section=tid)
                 break
+            prev_fail = fail
             category = categorize(cls["fixable"])  # the failure may have changed kind: re-plan
+
+        # Last step, no model: remove the statements that still fail (numbers / wording), so the section can pass
+        scrub_cat = categorize(cls.get("fixable") or []) if cls.get("fixable") else None
+        if cls.get("needs_repair") and scrub_cat in SCRUB_CATEGORIES and last_sr.get("content_s3_key") and item["action"] != "generate":
+            spec = STRATEGIES["scrub"]
+            correction = build_correction("scrub", attempts + 1, cls, metrics)
+            correction.update({"content_s3_key": last_sr["content_s3_key"], "content_s3_bucket": last_sr.get("content_s3_bucket", self.s.output_bucket)})
+            self._ev(arn, doc, "regenerating", f"Final step for {tid}: {spec['label']}.", section=tid, strategy="scrub", model=None, category=scrub_cat)
+            gen, _ = self._generate(arn, inp, metrics, tid, fw, year, correction, spec, {"cost": 0.0})
+            if gen and (gen.get("content_s3_key") or gen.get("content_json")) and gen.get("repair_mode") == "scrub":
+                gen = self._persist(gen, eid, full_id)
+                val = self._validate(arn, inp, metrics, fw, gen, gen.get("section_id", full_id), retry_count=attempts + 1)
+                outcome = val["validation_outcome"]
+                history.append({"attempt": attempts + 1, "strategy": "scrub", "model": None, "category": scrub_cat, "outcome": outcome,
+                                "cost_usd": 0.0, "rules": [e.get("rule") for e in val.get("errors", [])]})
+                self._ev(arn, doc, "revalidated", f"{tid} after removing untraceable statements: {outcome}.", section=tid, outcome=outcome)
+                entry = self._entry(tid, fw, full_id, gen, val, warn=outcome not in GOOD)
+                if outcome in GOOD:
+                    return {"status": "healed", "attempts": attempts + 1, "final_outcome": outcome, "entry": entry, "strategies": history,
+                            "spent_usd": round(spent, 5)}
+                cls = classify(val)
+                explanations = cls["explanations"]
         status = "source_data" if (cls.get("data_issues")) else "unresolved"
         return {"status": status, "attempts": attempts, "final_outcome": outcome, "explanations": explanations, "entry": entry,
                 "strategies": history, "spent_usd": round(spent, 5), "stop_reason": stop_reason or "attempt ceiling reached"}
+
+    def _generate(self, arn: str, inp: dict[str, Any], metrics: dict[str, Any], tid: str, fw: str, year: int,
+                  correction: dict[str, Any], spec: dict[str, Any], pick: dict[str, Any]) -> tuple[dict[str, Any] | None, float]:
+        """Invoke section_gen, settle the budget reservation with the real cost. Returns (result or None on error, cost)."""
+        doc_budget = self._budget
+        try:
+            gen = self.aws.lambda_invoke(self.s.section_gen_function, {
+                "section_id": tid, "framework": fw, "reporting_year": year, "metrics_json": metrics,
+                "kb_id": inp.get("kb_id", self.s.kb_id), "execution_id": arn, "correction": correction,
+                "language": inp.get("language", "en")})
+        except Exception as exc:  # noqa: BLE001
+            with self._lock:
+                doc_budget["reserved_usd"] = max(0.0, round(doc_budget.get("reserved_usd", 0.0) - pick["cost"], 5))
+            self._ev(arn, self._doc, "regeneration_error", f"Generation of {tid} failed: {str(exc)[:200]}", section=tid)
+            return None, 0.0
+        tu = gen.get("token_usage") or {}
+        if spec.get("model") is None:
+            cost = 0.0
+        elif tu:
+            cost = cost_usd(spec["model"], int(tu.get("input", 0)), int(tu.get("output", 0)))
+        else:
+            cost = pick["cost"]
+        with self._lock:
+            doc_budget["reserved_usd"] = max(0.0, round(doc_budget.get("reserved_usd", 0.0) - pick["cost"], 5))
+            doc_budget["spent_usd"] = round(doc_budget["spent_usd"] + cost, 5)
+        return gen, cost
+
+    def _persist(self, gen: dict[str, Any], eid: str, full_id: str) -> dict[str, Any]:
+        if gen.get("content_json") and not gen.get("content_s3_key"):
+            # inline fallback (S3 write failed in SectionGenFn): persist so validation and assembly can read it
+            key = f"sections/{eid}/{full_id}.json"
+            self.aws.s3_put_json(self.s.output_bucket, key, gen["content_json"])
+            gen.update({"content_s3_key": key, "content_s3_bucket": self.s.output_bucket})
+        return gen
+
+    def _ev(self, arn: str, doc: dict[str, Any], type_: str, message: str, **detail: Any) -> None:
+        with self._lock:  # the ledger document is shared by parallel repairs
+            self.ledger.event(arn, doc, type_, message, **detail)
 
     @staticmethod
     def _critic_prompt(tid: str, last_val: dict[str, Any] | None, cls: dict[str, Any]) -> str:

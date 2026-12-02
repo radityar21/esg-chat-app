@@ -61,6 +61,17 @@ RULES
 """
 
 
+def _bedrock_model(cls: Any, mid: str) -> Any:
+    """Claude 5.x thinks adaptively by default: keep chat turns quick with the lowest thinking setting and low effort."""
+    try:
+        from model_routing import is_adaptive, thinking_fields
+    except ImportError:  # pragma: no cover
+        return cls(model_id=mid, temperature=0.1)
+    if not is_adaptive(mid):
+        return cls(model_id=mid, temperature=0.1)
+    return cls(model_id=mid, additional_request_fields=thinking_fields(mid, os.environ.get("AGENT_EFFORT", "low")))
+
+
 def build_agent(service: ToolService, model_id: str | None = None, session_manager: Any = None) -> Any:
     from strands import Agent, tool  # lazy import
     from strands.models import BedrockModel
@@ -281,7 +292,7 @@ def build_agent(service: ToolService, model_id: str | None = None, session_manag
         return json.dumps({"catalog": cat, "saved_configs": cfgs.get("configs", [])}, default=str)
 
     agent = Agent(
-        model=BedrockModel(model_id=mid, temperature=0.1),
+        model=_bedrock_model(BedrockModel, mid),
         session_manager=session_manager,
         system_prompt=SYSTEM_PROMPT,
         tools=[plan_pipeline, list_capabilities, start_pipeline, get_run_status, explain_run, supervise_run, get_download_link,

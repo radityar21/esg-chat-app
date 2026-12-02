@@ -282,7 +282,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             if _matches(value, decimals, 1e6 if scale else 1.0, allowed_values):
                 passed += 1
             else:
-                failures.append({"value": value * (1e6 if scale else 1.0), "unit": unit, "rule": "VAL-NUM-01"})
+                failures.append({"value": value * (1e6 if scale else 1.0), "unit": unit, "rule": "VAL-NUM-01",
+                                 "scope": "advisory" if advisory else "factual"})
 
     numeric_results["total_claims_checked"] = total_checked
     numeric_results["passed"] = passed
@@ -349,6 +350,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     # VAL-NUM-08: a figure called the total of all scopes must be the pre-computed total
     errors.extend(_check_totals(section_content, factual_text, source_metrics))
+
+    # VAL-NUM-10: direction of a year-over-year change ("rose 11.37%" when the pre-computed change is -11.37)
+    errors.extend(_check_direction(factual_text, source_metrics))
 
     # VAL-NUM-09: PCAF score scale
     scale_hits = PCAF_WRONG_SCALE.findall(factual_text + " " + advisory_text)
@@ -566,6 +570,46 @@ def _yoy_values(source_metrics: dict) -> list[float]:
     return vals
 
 
+UP_WORDS = r"increase[ds]?|increasing|rose|rising|grew|growing|higher|growth|up|naik|meningkat|kenaikan|peningkatan|bertambah|tumbuh|pertumbuhan"
+DOWN_WORDS = (r"decrease[ds]?|decreasing|fell|falling|declined?|declining|lower|reduction|reduced|drop(?:ped)?|down|turun|menurun|"
+              r"penurunan|berkurang|pengurangan")
+DIRECTION_WORD = re.compile(rf"\b(?:(?P<up>{UP_WORDS})|(?P<down>{DOWN_WORDS}))\b", re.IGNORECASE)
+SIGNED_PCT = re.compile(r"(?<![\w.,])(?P<sign>[+\-−]?)(?P<num>\d+(?:[.,]\d+)?)\s*%")
+
+
+def _check_direction(text: str, source_metrics: dict) -> list[dict]:
+    """VAL-NUM-10: a percentage that equals a pre-computed YoY value must carry the same direction. Checks an explicit sign
+    (+4.07%) or, without a sign, the nearest direction word in the same clause (naik / turun, increase / decrease)."""
+    known = _yoy_values(source_metrics)
+    if not known:
+        return []
+    out: list[dict] = []
+    for clause in re.split(r"(?<=[.;!?])\s+|\n|\s[—–]\s|,\s(?=(?:while|whereas|but|namun|sedangkan|sementara)\b)", text):
+        words = [(m.start(), "up" if m.group("up") else "down") for m in DIRECTION_WORD.finditer(clause)]
+        for m in SIGNED_PCT.finditer(clause):
+            try:
+                v = float(m.group("num").replace(",", "."))
+            except ValueError:
+                continue
+            signs = {(y > 0) - (y < 0) for y in known if abs(abs(y) - v) <= TOLERANCE_YOY and y != 0}
+            if len(signs) != 1:
+                continue  # not a YoY figure, or ambiguous
+            truth = signs.pop()
+            if m.group("sign"):
+                said = -1 if m.group("sign") in "-−" else 1
+            else:
+                near = [(abs(pos - m.start()), d) for pos, d in words if abs(pos - m.start()) <= 60]
+                if not near:
+                    continue
+                said = 1 if min(near)[1] == "up" else -1
+            if said != truth:
+                out.append({"rule": "VAL-NUM-10", "match": m.group(0).strip(), "detail": f"{m.group(0).strip()} is described as {'an increase' if said > 0 else 'a decrease'}, "
+                                                            f"but the pre-computed change is {'an increase' if truth > 0 else 'a decrease'}"})
+                if len(out) >= 6:
+                    return out
+    return out
+
+
 def _check_totals(section: dict, factual_text: str, source_metrics: dict) -> list[dict]:
     """VAL-NUM-08: the first emission figure after a 'total of all scopes' phrase must be total_tco2e
     (or total_location_based_tco2e when the same sentence says location-based)."""
@@ -605,7 +649,7 @@ def _check_totals(section: dict, factual_text: str, source_metrics: dict) -> lis
         mult = 1e6 if hit[1] else 1.0
         targets = [tot] + ([tot_loc] if tot_loc is not None and re.search(r"location|lokasi", label, re.IGNORECASE) else [])
         if not _matches(value, decimals, mult, set(targets)):
-            out.append({"rule": "VAL-NUM-08", "detail": f"Total {value * mult} tCO2e differs from total_tco2e {tot}"})
+            out.append({"rule": "VAL-NUM-08", "match": hit[0], "detail": f"Total {value * mult} tCO2e differs from total_tco2e {tot}"})
             break
     return out
 

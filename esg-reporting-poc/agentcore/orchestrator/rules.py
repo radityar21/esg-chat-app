@@ -38,6 +38,8 @@ RULES: dict[str, dict[str, str]] = {
                    "explain": "A figure was presented as the total of Scope 1+2+3 but is not the pre-computed total."},
     "VAL-NUM-09": {"kind": "generation", "instruction": "The PCAF data quality score (avg_pcaf_data_quality) is on a scale of 1 (best) to 5 (lowest). Never write 'out of 4' or a 1-4 scale for it.",
                    "explain": "The PCAF data quality score was described on the wrong scale."},
+    "VAL-NUM-10": {"kind": "generation", "instruction": "Describe every year-over-year change in the direction of its pre-computed value: a negative value is a decrease (turun), a positive value an increase (naik). Write the sign exactly as in derived_metrics.yoy_pct.",
+                   "explain": "A year-over-year change was described in the wrong direction (increase instead of decrease, or the reverse)."},
     "VAL-NUM-06": {"kind": "data", "instruction": "", "explain": "Weighted financed emissions exceed gross financed emissions in the source data. This is an ETL data problem (PCAF aggregation) and needs a human."},
     "VAL-PRH-02": {"kind": "generation", "instruction": "Do not describe calculations (avoid 'calculated as', 'computed by', 'we estimate', 'approximately', 'roughly', 'divided by', 'multiplied by'). State the pre-computed value directly.",
                    "explain": "The text described a calculation or used estimating language."},
@@ -84,6 +86,13 @@ def classify(validation: dict[str, Any] | None) -> dict[str, Any]:
             fixable.append({"rule": "VAL-NUM-01", "detail": f"{len(offending)} value(s) not found in source data"})
             instructions.append(RULES["VAL-NUM-01"]["instruction"])
             explanations.append(RULES["VAL-NUM-01"]["explain"])
+    # Figures that only appear in recommendations / actions (proposals, not reported facts) get a review note, no repair
+    num_fail = (numeric.get("failures") or [])
+    advisory_only = bool(num_fail) and all(f.get("scope") == "advisory" for f in num_fail) and \
+        all(str(e.get("rule", "")) == "VAL-NUM-01" for e in fixable)
+    if advisory_only:
+        fixable = []
+        explanations.append("Figures in the recommendations could not be traced to the source data: review them before publishing.")
     needs = outcome in BAD_OUTCOMES and bool(fixable)
     return {
         "needs_repair": needs,
@@ -93,4 +102,7 @@ def classify(validation: dict[str, Any] | None) -> dict[str, Any]:
         "instructions": instructions,
         "offending_values": offending,
         "explanations": explanations,
+        "advisory_only": advisory_only,
+        # exact text the validator flagged (e.g. "+4.07%"), so a targeted repair can find the fragment
+        "snippets": [str(e["match"]) for e in errors if e.get("match")][:12],
     }

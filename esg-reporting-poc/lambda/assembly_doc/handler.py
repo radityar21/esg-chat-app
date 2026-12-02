@@ -291,7 +291,7 @@ def _add_review_appendix(doc: Document, sections: list[dict]) -> None:
                      "; ".join(x for x in (tried, stopped) if x) or rv.t(_LANG, "none")])
     if not rows:
         return
-    doc.add_page_break()
+    _page_break(doc)
     h = doc.add_heading(rv.t(_LANG, "appendix"), level=1)
     _style_heading(h, level=1)
     p = doc.add_paragraph(rv.t(_LANG, "appendix_intro"))
@@ -570,16 +570,16 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         if summary_data:
             content = _load_section_content(summary_data)
             if content:
-                doc.add_page_break()
+                _page_break(doc)
                 sections_assembled += _render_executive_summary_2tier(doc, content, summary_data)
         elif any("summary" in x for x in _excluded_ids()):
-            doc.add_page_break()
+            _page_break(doc)
             _add_missing_section(doc, "summary", level=1)
 
         for structure_item in DOCUMENT_STRUCTURE_UNIFIED:
             if structure_item["type"] == "heading1":
                 if sections_assembled > 0:
-                    doc.add_page_break()
+                    _page_break(doc)
                 heading = doc.add_heading(structure_item["text"], level=1)
                 _style_heading(heading, level=1)
             elif structure_item["type"] == "section":
@@ -605,14 +605,14 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         if summary_data:
             content = _load_section_content(summary_data)
             if content:
-                doc.add_page_break()
+                _page_break(doc)
                 sections_assembled += _render_executive_summary_2tier(doc, content, summary_data)
 
         legacy_structure = LEGACY_DOCUMENT_STRUCTURE.get(framework)
         if legacy_structure:
             for structure_item in legacy_structure:
                 if structure_item["type"] == "heading1":
-                    doc.add_page_break()
+                    _page_break(doc)
                     heading = doc.add_heading(structure_item["text"], level=1)
                     _style_heading(heading, level=1)
                 elif structure_item["type"] == "sections":
@@ -640,7 +640,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                     continue
                 sec_type = _extract_section_type(section_data.get("section_id", ""))
                 if sec_type in PAGE_BREAK_BEFORE and sections_assembled > 0:
-                    doc.add_page_break()
+                    _page_break(doc)
                 title = content.get("title", section_data.get("section_id", "Untitled"))
                 heading = doc.add_heading(title, level=1)
                 _style_heading(heading, level=1)
@@ -676,6 +676,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     s3_key = f"reports/year={reporting_year}/{framework}/{filename}"
     tmp_path = f"/tmp/{filename}"
 
+    _fill_toc(doc)
     doc.save(tmp_path)
     file_size_kb = round(os.path.getsize(tmp_path) / 1024, 1)
 
@@ -759,7 +760,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
     if ENABLE_INFOGRAPHIC_PAGE:
         infographic_rendered = _render_exec_infographic(doc, content)
         if infographic_rendered:
-            doc.add_page_break()
+            _page_break(doc)
 
     # === TIER 1: Strategic Narrative ===
     sub_h = doc.add_heading("Strategic Brief", level=2)
@@ -805,8 +806,13 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
         else:
             _parse_markdown_to_docx(doc, text)
 
-    # Tier 1 tables (scorecard, risk matrix — tier=1)
-    tier1_tables = [t for t in tables if t.get("tier") == 1]
+    # Tier 1 tables (scorecard, risk matrix — tier=1). The ESG scorecard is computed here with fixed thresholds, so GRI,
+    # IFRS and multi-framework reports rate the same data the same way; the model's own scorecard table is dropped.
+    tier1_tables = [t for t in tables if t.get("tier") == 1 and not _is_scorecard(t)]
+    score = _scorecard_table()
+    if score:
+        _table_counter += 1
+        _add_esg_table(doc, score)
     for table_data in tier1_tables:
         _table_counter += 1
         _add_esg_table(doc, table_data)
@@ -818,7 +824,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
 
     # === PAGE BREAK between tiers ===
     if tier_break_idx is not None:
-        doc.add_page_break()
+        _page_break(doc)
 
         # === TIER 2: Detailed Performance Summary ===
         sub_h2 = doc.add_heading("Detailed Performance Summary", level=2)
@@ -832,7 +838,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
             _parse_markdown_to_docx(doc, text)
 
         # Tier 2 tables (detailed performance — tier=2 or no tier specified)
-        tier2_tables = [t for t in tables if t.get("tier", 2) == 2]
+        tier2_tables = [t for t in tables if t.get("tier", 2) == 2 and not (score and _is_scorecard(t))]
         for table_data in tier2_tables:
             _table_counter += 1
             _add_esg_table(doc, table_data)
@@ -847,8 +853,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
         run.font.size = Pt(STYLE["font_size_h3"])
         run.font.color.rgb = COLORS["secondary"]
         for rec in top_recs:
-            p = doc.add_paragraph(f"→ {rec}")
-            _apply_paragraph_format(p)
+            _add_recommendation(doc, rec)
 
     # Framework references
     fw_refs = content.get("framework_references", [])
@@ -1235,8 +1240,7 @@ def _render_section_content(doc: Document, content: dict, section_data: dict) ->
         run.font.size = Pt(STYLE["font_size_h3"])
         run.font.color.rgb = COLORS["secondary"]
         for rec in top_recs:
-            p = doc.add_paragraph(f"→ {rec}")
-            _apply_paragraph_format(p)
+            _add_recommendation(doc, rec)
 
     # Framework references
     fw_refs = content.get("framework_references", [])
@@ -1839,46 +1843,124 @@ def _add_cover_page(doc: Document, bank_id: str, framework: str, year: int,
     run.font.italic = True
     run.font.color.rgb = RGBColor(0x99, 0x33, 0x33)
 
-    doc.add_page_break()
+    _page_break(doc)
+
+
+_TOC_PARA = None  # paragraph holding the TOC field; filled with the real headings before saving
 
 
 def _add_toc(doc: Document) -> None:
-    """Add Table of Contents field code."""
+    """Table of Contents field. Its result is pre-filled with the document's headings (see _fill_toc), so the page is never
+    empty; Word is asked to update fields on open, which adds the page numbers."""
+    global _TOC_PARA
     toc_heading = doc.add_heading("Table of Contents", level=1)
     _style_heading(toc_heading, level=1)
+    _TOC_PARA = doc.add_paragraph()
+    _page_break(doc)
 
-    paragraph = doc.add_paragraph()
-    run = paragraph.add_run()
-    fld_char_begin = OxmlElement("w:fldChar")
-    fld_char_begin.set(qn("w:fldCharType"), "begin")
-    run._r.append(fld_char_begin)
 
+def _fldchar(kind: str):
+    el = OxmlElement("w:fldChar")
+    el.set(qn("w:fldCharType"), kind)
+    return el
+
+
+def _fill_toc(doc: Document) -> None:
+    """Write the TOC field: begin + instruction + separate, one paragraph per heading (level 1-2), then end."""
+    if _TOC_PARA is None:
+        return
+    body = list(doc.paragraphs)
+    try:
+        start = next(i for i, p in enumerate(body) if p._p is _TOC_PARA._p)
+    except StopIteration:
+        return
+    entries = []
+    for p in body[start + 1:]:
+        name = p.style.name if p.style is not None else ""
+        if name in ("Heading 1", "Heading 2") and p.text.strip():
+            entries.append((1 if name == "Heading 1" else 2, p.text.strip()))
+    if not entries:
+        entries = [(1, "Table of Contents")]
+    first = _TOC_PARA
+    r = first.add_run()
+    r._r.append(_fldchar("begin"))
     instr = OxmlElement("w:instrText")
     instr.set(qn("xml:space"), "preserve")
-    instr.text = ' TOC \\o "1-3" \\h \\z \\u '
-    run._r.append(instr)
+    instr.text = ' TOC \\o "1-2" \\h \\z \\u '
+    r._r.append(instr)
+    r._r.append(_fldchar("separate"))
+    paras = [first]
+    anchor = first
+    for _ in entries[1:]:
+        new_p = OxmlElement("w:p")
+        anchor._p.addnext(new_p)
+        from docx.text.paragraph import Paragraph
+        anchor = Paragraph(new_p, first._parent)
+        paras.append(anchor)
+    for para, (level, text) in zip(paras, entries):
+        para.paragraph_format.left_indent = Cm(0 if level == 1 else 0.8)
+        para.paragraph_format.space_after = Pt(2)
+        run = para.add_run(text)
+        run.font.size = Pt(11 if level == 1 else 10)
+        run.font.bold = level == 1
+    end_run = paras[-1].add_run()
+    end_run._r.append(_fldchar("end"))
+    # ask Word to refresh fields (page numbers) when the file is opened
+    settings = doc.settings.element
+    if settings.find(qn("w:updateFields")) is None:
+        upd = OxmlElement("w:updateFields")
+        upd.set(qn("w:val"), "true")
+        settings.append(upd)
 
-    fld_char_sep = OxmlElement("w:fldChar")
-    fld_char_sep.set(qn("w:fldCharType"), "separate")
-    run._r.append(fld_char_sep)
 
-    run2 = paragraph.add_run("Table of Contents — Update this field (Ctrl+A → F9)")
-    run2.font.color.rgb = RGBColor(0x99, 0x99, 0x99)
-    run2.font.italic = True
-
-    run3 = paragraph.add_run()
-    fld_char_end = OxmlElement("w:fldChar")
-    fld_char_end.set(qn("w:fldCharType"), "end")
-    run3._r.append(fld_char_end)
-
+def _page_break(doc: Document) -> None:
+    """Page break that is never doubled: two breaks in a row produced an empty page (page 3 after the TOC)."""
+    last = doc.element.body[-1] if len(doc.element.body) else None
+    if last is not None and last.tag == qn("w:sectPr") and len(doc.element.body) > 1:
+        last = doc.element.body[-2]
+    if last is not None and last.tag == qn("w:p"):
+        brs = last.findall(".//" + qn("w:br"))
+        text = "".join(t.text or "" for t in last.iter(qn("w:t")))
+        if any(b.get(qn("w:type")) == "page" for b in brs) and not text.strip():
+            return
     doc.add_page_break()
 
+
+def _rec_text(rec) -> str:
+    if isinstance(rec, dict):
+        return str(rec.get("action") or rec.get("recommendation") or rec.get("title") or "").strip()
+    return str(rec or "").strip()
+
+
+def _add_recommendation(doc: Document, rec) -> None:
+    """A recommendation as readable text: the model sometimes returns objects {action, expected_impact, timeline, ...}."""
+    if not isinstance(rec, dict):
+        p = doc.add_paragraph(f"→ {rec}")
+        _apply_paragraph_format(p)
+        return
+    id_ = _LANG == "id"
+    labels = {"expected_impact": "Dampak" if id_ else "Impact", "timeline": "Waktu" if id_ else "Timeline",
+              "peer_reference": "Referensi" if id_ else "Reference", "estimated_investment": "Investasi" if id_ else "Investment"}
+    p = doc.add_paragraph()
+    r = p.add_run(f"→ {_rec_text(rec)}")
+    r.bold = True
+    _apply_paragraph_format(p)
+    for key, label in labels.items():
+        if rec.get(key):
+            q = doc.add_paragraph()
+            q.paragraph_format.left_indent = Cm(0.6)
+            q.paragraph_format.space_after = Pt(2)
+            lr = q.add_run(f"{label}: ")
+            lr.bold = True
+            lr.font.size = Pt(9.5)
+            vr = q.add_run(str(rec[key]))
+            vr.font.size = Pt(9.5)
 
 def _add_appendices(doc: Document, sections: list[dict], framework: str, reporting_year: int = 2024, bank_id: str = "GENERIC_FI_001") -> None:
     """Add comprehensive appendix sections (Phase 3)."""
 
     # === APPENDIX A: Methodology & Calculation Approach ===
-    doc.add_page_break()
+    _page_break(doc)
     h = doc.add_heading("Appendix A: Methodology & Calculation Approach", level=1)
     _style_heading(h, level=1)
 
@@ -1951,7 +2033,7 @@ def _add_appendices(doc: Document, sections: list[dict], framework: str, reporti
     })
 
     # === APPENDIX B: Data Quality & Assurance ===
-    doc.add_page_break()
+    _page_break(doc)
     h2 = doc.add_heading("Appendix B: Data Quality & Assurance Statement", level=1)
     _style_heading(h2, level=1)
 
@@ -1979,7 +2061,7 @@ def _add_appendices(doc: Document, sections: list[dict], framework: str, reporti
     _apply_paragraph_format(p2)
 
     # === APPENDIX C: Sector Classification ===
-    doc.add_page_break()
+    _page_break(doc)
     h3 = doc.add_heading("Appendix C: Sector Classification & PCAF Mapping", level=1)
     _style_heading(h3, level=1)
 
@@ -2007,7 +2089,7 @@ def _add_appendices(doc: Document, sections: list[dict], framework: str, reporti
 
     # === APPENDIX D: GRI Content Index ===
     if framework in ("GRI_305", "MULTI_FRAMEWORK"):
-        doc.add_page_break()
+        _page_break(doc)
         h4 = doc.add_heading("Appendix D: GRI Content Index", level=1)
         _style_heading(h4, level=1)
 
@@ -2043,7 +2125,7 @@ def _add_appendices(doc: Document, sections: list[dict], framework: str, reporti
 
     # === APPENDIX E: Framework Disclosure Cross-Reference ===
     if framework == "MULTI_FRAMEWORK":
-        doc.add_page_break()
+        _page_break(doc)
         h5 = doc.add_heading("Appendix E: Framework Disclosure Cross-Reference", level=1)
         _style_heading(h5, level=1)
 
@@ -2070,7 +2152,7 @@ def _add_appendices(doc: Document, sections: list[dict], framework: str, reporti
         })
 
     # === APPENDIX F: Glossary ===
-    doc.add_page_break()
+    _page_break(doc)
     h6 = doc.add_heading("Appendix F: Glossary of Terms & Abbreviations", level=1)
     _style_heading(h6, level=1)
 
@@ -2106,12 +2188,71 @@ def _add_appendices(doc: Document, sections: list[dict], framework: str, reporti
 
     # === OJK PSPK MANDATORY TABLE (Enhancement 1) ===
     if framework in ("OJK_PSPK", "MULTI_FRAMEWORK"):
-        doc.add_page_break()
+        _page_break(doc)
         _render_ojk_pspk_table(doc, framework, reporting_year)
 
     # === MANAGEMENT SIGN-OFF (Enhancement 7) ===
-    doc.add_page_break()
+    _page_break(doc)
     _render_management_signoff(doc, bank_id, reporting_year)
+
+
+# Internal thresholds of the ESG scorecard (the same in every framework). GRI 305/404/405, IFRS S2, ESRS and POJK 51
+# require disclosure of these figures but set no pass marks, so the platform uses its own and says so in the table.
+SCORECARD_THRESHOLDS = {"emissions_yoy_pct": 3.0, "female_pct": 40.0, "training_hours": 30.0}
+
+
+def _is_scorecard(table: dict) -> bool:
+    cap = str(table.get("caption") or "").lower()
+    return any(k in cap for k in ("scorecard", "kartu skor", "skor esg", "esg score"))
+
+
+def _scorecard_table() -> dict | None:
+    gs = _DATA_INPUT.get("ghg_summary") or {}
+    if not gs:
+        return None
+    d = _derived()
+    yoy = (d.get("yoy_pct") or {})
+    hr = _DATA_INPUT.get("hr_metrics") or {}
+    th = SCORECARD_THRESHOLDS
+    id_ = _LANG == "id"
+    G, Y, R, N = "🟢", "🟡", "🔴", "⚪"
+
+    t_tot, t_int = yoy.get("total_tco2e"), yoy.get("intensity_tco2e_per_idr_bn")
+    if isinstance(t_tot, (int, float)):
+        env = G if t_tot < -th["emissions_yoy_pct"] else (R if t_tot > th["emissions_yoy_pct"] else Y)
+        env_txt = (f"Total emisi {t_tot:+.2f}% YoY" if id_ else f"Total emissions {t_tot:+.2f}% YoY") + \
+                  (f"; intensitas {t_int:+.2f}% YoY" if id_ and isinstance(t_int, (int, float)) else
+                   f"; intensity {t_int:+.2f}% YoY" if isinstance(t_int, (int, float)) else "")
+    else:
+        env, env_txt = N, ("Belum dapat dinilai: perubahan emisi tahunan belum tersedia" if id_ else "Not assessed: year-over-year change not available")
+
+    fem, trn = hr.get("fte_female_pct"), hr.get("training_hours_per_fte")
+    if isinstance(fem, (int, float)) and isinstance(trn, (int, float)):
+        ok = (fem >= th["female_pct"]) + (trn >= th["training_hours"])
+        soc = G if ok == 2 else (Y if ok == 1 else R)
+        soc_txt = (f"Perempuan {fem:.2f}% (ambang ≥{th['female_pct']:.0f}%); pelatihan {trn:g} jam/FTE (ambang ≥{th['training_hours']:.0f})" if id_ else
+                   f"Women {fem:.2f}% (threshold ≥{th['female_pct']:.0f}%); training {trn:g} h/FTE (threshold ≥{th['training_hours']:.0f})")
+    else:
+        soc, soc_txt = N, ("Belum dapat dinilai: data SDM belum tersedia" if id_ else "Not assessed: HR data not available")
+
+    gov = N
+    gov_txt = ("Belum dapat dinilai: indikator tata kelola (komite ESG, kebijakan iklim, target iklim/SBTi) belum tercatat di data "
+               "sumber. Lihat Data Alerts di ESG Data Hub." if id_ else
+               "Not assessed: governance indicators (ESG committee, climate policy, climate targets/SBTi) are not recorded in the "
+               "source data yet. See Data Alerts in the ESG Data Hub.")
+    return {
+        "caption": "Kartu Skor ESG" if id_ else "ESG Scorecard",
+        "headers": ["Dimensi", "Rating", "Pendorong Utama"] if id_ else ["Dimension", "Rating", "Key Driver"],
+        "rows": [["Lingkungan" if id_ else "Environmental", env, env_txt], ["Sosial" if id_ else "Social", soc, soc_txt],
+                 ["Tata Kelola" if id_ else "Governance", gov, gov_txt]],
+        "source_note": (f"Ambang internal platform, sama untuk semua framework: emisi turun >{th['emissions_yoy_pct']:g}% = 🟢, dalam "
+                        f"±{th['emissions_yoy_pct']:g}% = 🟡, naik >{th['emissions_yoy_pct']:g}% = 🔴; sosial 🟢 jika kedua ambang terpenuhi, "
+                        "🟡 jika satu. ⚪ = belum dapat dinilai karena data belum tersedia. GRI, IFRS S2, ESRS dan POJK 51 mewajibkan "
+                        "pengungkapan, bukan ambang." if id_ else
+                        f"Internal platform thresholds, identical in every framework: emissions down >{th['emissions_yoy_pct']:g}% = 🟢, within "
+                        f"±{th['emissions_yoy_pct']:g}% = 🟡, up >{th['emissions_yoy_pct']:g}% = 🔴; social 🟢 when both thresholds are met, "
+                        "🟡 when one is. ⚪ = not assessed, data not available. GRI, IFRS S2, ESRS and POJK 51 require disclosure, not thresholds."),
+    }
 
 
 def _scope1_factor_table() -> dict:
@@ -2742,11 +2883,11 @@ def _populate_slide1_text(slide, kpis: list, summary_content: dict) -> None:
     # Board actions from priority_actions or top_recommendations
     top_recs = summary_content.get("top_recommendations", [])
     if len(top_recs) >= 1:
-        kpi_map["Text 64"] = top_recs[0][:60]
+        kpi_map["Text 64"] = _rec_text(top_recs[0])[:60]
     if len(top_recs) >= 2:
-        kpi_map["Text 67"] = top_recs[1][:60]
+        kpi_map["Text 67"] = _rec_text(top_recs[1])[:60]
     if len(top_recs) >= 3:
-        kpi_map["Text 70"] = top_recs[2][:60]
+        kpi_map["Text 70"] = _rec_text(top_recs[2])[:60]
 
     for shape in slide.shapes:
         if shape.name in kpi_map and shape.has_text_frame:

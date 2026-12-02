@@ -21,6 +21,8 @@ const dur = (a, b) => {
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
 }
 
+const secs = (s) => (s == null ? '' : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`)
+
 export default function RunProgress({ executionId, compact = false, onDone }) {
   const [p, setP] = useState(null)
   const [error, setError] = useState(null)
@@ -67,7 +69,11 @@ export default function RunProgress({ executionId, compact = false, onDone }) {
             <div className="text-sm font-semibold text-white">{TITLE[p.pipeline] || p.pipeline}{year ? ` · ${year}` : ''}{p.params?.framework ? ` · ${p.params.framework}` : ''}</div>
             <div className="text-[10px] text-white/35 font-mono">{p.execution_id}</div>
           </div>
-          <span className={`text-xs font-medium ${final.c}`}>{final.t}{TERMINAL.has(p.status) && p.started_at && p.stopped_at ? ` · ${dur(p.started_at, p.stopped_at)}` : ''}</span>
+          <div className="text-right"><span className={`text-xs font-medium ${final.c}`}>{final.t}{TERMINAL.has(p.status) && p.started_at && p.stopped_at ? ` · ${dur(p.started_at, p.stopped_at)}` : ''}</span>
+          {p.timing?.agent_seconds != null && (
+            <span className="block text-[10px] text-white/40">pipeline {secs(p.timing.pipeline_seconds)}{p.timing.repair_seconds != null ? ` · repair ${secs(p.timing.repair_seconds)}` : ''}{p.timing.assembly_seconds != null ? ` · re-assemble ${secs(p.timing.assembly_seconds)}` : ''}</span>
+          )}
+          </div>
         </div>
       )}
       <ol className="space-y-2">

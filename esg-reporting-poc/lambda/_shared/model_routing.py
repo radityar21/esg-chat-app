@@ -7,6 +7,9 @@ Profiles:
 
 The profile is read from the env var ``MODEL_ROUTING_PROFILE``. Unknown values fall back to ``quality``.
 Prices are USD per 1M tokens (list price, used for estimates only; verify before external quoting).
+
+The strong model is Claude Sonnet 5.5 (US geo inference profile). Sonnet 5.x thinks adaptively by default; every call made
+through this module's helpers turns up-front thinking off (``thinking_fields``) so report text stays fast and predictable.
 """
 
 from __future__ import annotations
@@ -16,10 +19,11 @@ from typing import Any
 
 MODELS: dict[str, dict[str, Any]] = {
     "sonnet": {
-        "id": os.environ.get("SONNET_MODEL_ID", "us.anthropic.claude-sonnet-4-5-20250929-v1:0"),
-        "label": "Claude Sonnet 4.5",
-        "in": 3.0,
-        "out": 15.0,
+        "id": os.environ.get("SONNET_MODEL_ID", "us.anthropic.claude-sonnet-5-5"),
+        "label": "Claude Sonnet 5.5",
+        # US geo profile list price as published by price trackers (global is about 10% lower). Verify on the Bedrock pricing page.
+        "in": float(os.environ.get("SONNET_PRICE_IN", "2.2")),
+        "out": float(os.environ.get("SONNET_PRICE_OUT", "11.0")),
     },
     "haiku": {
         "id": os.environ.get("HAIKU_MODEL_ID", "us.anthropic.claude-haiku-4-5-20251001-v1:0"),
@@ -74,6 +78,28 @@ def resolve(task: str, profile: str | None = None) -> tuple[str, str]:
     prof = PROFILES.get(profile or active_profile(), PROFILES["quality"])
     alias = prof.get(task, "sonnet")
     return alias, MODELS[alias]["id"]
+
+
+def is_adaptive(model_id: str) -> bool:
+    """Claude 5 and later think adaptively unless told otherwise."""
+    m = (model_id or "").lower()
+    return any(f"claude-{fam}-{v}" in m for fam in ("sonnet", "opus", "haiku") for v in ("5", "6", "7"))
+
+
+def thinking_fields(model_id: str, effort: str = "low") -> dict[str, Any]:
+    """Request fields that keep a Claude 5.x call from thinking up front. Sonnet 5.5 rejects "disabled" and uses
+    "between_tools" as its lowest setting; other 5.x models accept "disabled". Empty for older models."""
+    if not is_adaptive(model_id):
+        return {}
+    m = model_id.lower()
+    mode = "between_tools" if "sonnet-5-5" in m else "disabled"
+    return {"thinking": {"type": mode}, "output_config": {"effort": effort}}
+
+
+def response_text(body: dict[str, Any]) -> str:
+    """Text of an Anthropic Messages response. With adaptive thinking the first block can be a thinking block."""
+    parts = [b.get("text", "") for b in (body.get("content") or []) if isinstance(b, dict) and b.get("type", "text") == "text"]
+    return "".join(parts)
 
 
 def alias_for_model_id(model_id: str) -> str:

@@ -182,7 +182,7 @@
     "GenerateSections": {
       "Type": "Map",
       "ItemsPath": "$.validation.validated_input.section_templates",
-      "MaxConcurrency": 2,
+      "MaxConcurrency": 4,
       "ResultPath": "$.generated_sections",
       "ToleratedFailurePercentage": 10,
 

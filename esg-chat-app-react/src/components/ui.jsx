@@ -12,15 +12,15 @@ export const C = {
 
 export const tooltipProps = {
   contentStyle: {
-    background: 'rgba(13,18,37,0.96)',
-    border: '1px solid rgba(255,255,255,0.12)',
+    background: 'rgb(var(--c-tooltip) / 0.97)',
+    border: '1px solid rgb(var(--c-fg) / 0.12)',
     borderRadius: 12,
-    color: '#fff',
+    color: 'rgb(var(--c-fg))',
     fontSize: 12,
-    boxShadow: '0 12px 32px rgba(0,0,0,0.5)',
+    boxShadow: '0 12px 32px rgba(0,0,0,0.25)',
   },
-  labelStyle: { color: 'rgba(255,255,255,0.6)' },
-  itemStyle: { color: '#fff' },
+  labelStyle: { color: 'rgb(var(--c-fg) / 0.6)' },
+  itemStyle: { color: 'rgb(var(--c-fg))' },
   cursor: { fill: 'rgba(255,255,255,0.04)' },
 }
 
@@ -155,7 +155,7 @@ export function PageHeader({ eyebrow, title, desc, image = '/img/forest-aerial-2
 
 export function Button({ children, onClick, icon: Icon, variant = 'primary', disabled, className = '' }) {
   const styles = {
-    primary: 'bg-gradient-to-r from-accent-blue to-accent-teal text-dark-900 font-semibold shadow-neon-blue hover:brightness-110',
+    primary: 'bg-gradient-to-r from-accent-blue to-accent-teal text-ink font-semibold shadow-neon-blue hover:brightness-110',
     ghost: 'bg-white/[0.05] text-white/80 border border-white/10 hover:bg-white/10',
     danger: 'bg-esg-red/15 text-esg-red border border-esg-red/30 hover:bg-esg-red/25',
   }[variant]

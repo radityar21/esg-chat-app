@@ -44,15 +44,26 @@ STRATEGIES: dict[str, dict[str, Any]] = {
                       "label": "AI-written correction hint, stronger model"},
     "minimal_safe": {"model": "sonnet", "grounded": True, "minimal": True,
                      "critic": False, "label": "Short safe text, figures only in tables"},
+    # Targeted repair: the model rewrites only the flagged fragments (seconds, not minutes). Full regeneration is kept
+    # for structural failures and for sections that were never generated.
+    "patch_fast": {"model": "haiku", "grounded": True, "minimal": False, "critic": False, "mode": "patch",
+                   "label": "Targeted fix of the flagged text, fast model"},
+    "patch_strong": {"model": "sonnet", "grounded": True, "minimal": False, "critic": False, "mode": "patch",
+                     "label": "Targeted fix of the flagged text, stronger model"},
+    # Last step, no model and no cost: remove the statements that still fail (a footnote says so)
+    "scrub": {"model": None, "grounded": False, "minimal": False, "critic": False, "mode": "scrub",
+              "label": "Removed the statements that could not be traced (no model)"},
 }
 
 # Candidate strategies per failure category with a prior success probability (used until memory has data).
 CANDIDATES: dict[str, list[tuple[str, float]]] = {
-    "structural": [("fix_cheap", 0.60), ("fix_strong", 0.75), ("critic_strong", 0.55), ("minimal_safe", 0.80)],
-    "language": [("fix_cheap", 0.65), ("fix_strong", 0.80), ("critic_strong", 0.55), ("minimal_safe", 0.80)],
-    "numeric": [("grounded_cheap", 0.40), ("grounded_strong", 0.65), ("critic_strong", 0.55), ("minimal_safe", 0.80)],
-    "generate": [("fix_strong", 0.70), ("fix_cheap", 0.45), ("minimal_safe", 0.75)],
+    "structural": [("fix_cheap", 0.60), ("fix_strong", 0.75)],
+    "language": [("patch_fast", 0.75), ("patch_strong", 0.85)],
+    "numeric": [("patch_fast", 0.55), ("patch_strong", 0.70)],
+    "generate": [("fix_strong", 0.70), ("fix_cheap", 0.45)],
 }
+SCRUB_CATEGORIES = {"numeric", "language"}  # failures the no-model scrub can remove
+PATCH_TOKENS = (9000, 1500)  # (in, out) of a targeted repair: DATA INPUT + fragments in, fragments out
 PRIOR_WEIGHT = 2.0       # the prior counts as this many observations
 EXPLORATION = 0.15       # optimism bonus for strategies with few observations
 DEFAULT_TOKENS = (12000, 3500)  # (in, out) when the previous generation did not report usage
@@ -76,6 +87,11 @@ def memory_key(category: str, strategy: str) -> str:
 
 
 def estimate_cost(strategy: str, usage: dict[str, int] | None) -> float:
+    spec = STRATEGIES[strategy]
+    if spec.get("mode") == "scrub":
+        return 0.0
+    if spec.get("mode") == "patch":
+        return cost_usd(spec["model"], *PATCH_TOKENS)
     tin, tout = (usage or {}).get("input") or DEFAULT_TOKENS[0], (usage or {}).get("output") or DEFAULT_TOKENS[1]
     est = cost_usd(STRATEGIES[strategy]["model"], int(tin), int(tout))
     return est + (cost_usd("haiku", 1500, 300) if STRATEGIES[strategy].get("critic") else 0.0)
@@ -165,7 +181,11 @@ def build_correction(strategy: str, attempt: int, cls: dict[str, Any], metrics: 
     if hint:
         instructions.append(f"Reviewer note: {hint}")
     corr: dict[str, Any] = {"attempt": attempt, "strategy": strategy, "model": spec["model"], "instructions": instructions,
-                            "offending_values": cls.get("offending_values") or []}
+                            "offending_values": cls.get("offending_values") or [],
+                            "rules": [str(e.get("rule", "")) for e in (cls.get("fixable") or []) if e.get("rule")],
+                            "snippets": list(cls.get("snippets") or [])}
+    if spec.get("mode"):
+        corr["mode"] = spec["mode"]
     if spec["grounded"]:
         corr["allowed_values"] = collect_numbers(metrics)
     if spec["minimal"]:

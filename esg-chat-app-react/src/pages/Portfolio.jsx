@@ -39,7 +39,7 @@ function Pcaf({ ds }) {
         <Stat label="Loan book covered" value={ds.loanTn} decimals={ds.loanTn < 100 ? 1 : 0} suffix=" tn" sub={`IDR, ${ds.PCAF.length} PCAF asset classes`} tone="blue" />
         <div className="panel p-5 flex flex-col justify-center">
           <div className="eyebrow mb-2">Improvement advisor</div>
-          <button onClick={() => setUpgrade(!upgrade)} className={`rounded-xl px-4 py-2.5 text-sm font-semibold transition ${upgrade ? 'bg-esg-green/15 text-esg-green border border-esg-green/30' : 'bg-gradient-to-r from-accent-blue to-accent-teal text-dark-900'}`}>{upgrade ? 'Showing 12-month plan' : 'Apply 12-month upgrade plan'}</button>
+          <button onClick={() => setUpgrade(!upgrade)} className={`rounded-xl px-4 py-2.5 text-sm font-semibold transition ${upgrade ? 'bg-esg-green/15 text-esg-green border border-esg-green/30' : 'bg-gradient-to-r from-accent-blue to-accent-teal text-ink'}`}>{upgrade ? 'Showing 12-month plan' : 'Apply 12-month upgrade plan'}</button>
           <div className="text-[11px] text-white/40 mt-2">Target score {tgt.toFixed(1)}</div>
         </div>
       </div>

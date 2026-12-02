@@ -80,7 +80,7 @@ export const SAMPLE_NOTE = 'Ibu Siti Rahayu (NIK 3275014509900002) melaporkan ke
 // ── Smart model routing + FinOps ─────────────────────────────────────────
 // USD per 1M tokens (list price, illustrative — verify before quoting externally)
 export const MODELS = {
-  sonnet: { name: 'Claude Sonnet 4.5', in: 3, out: 15, color: '#7c5cfc' },
+  sonnet: { name: 'Claude Sonnet 5.5', in: 2.2, out: 11, color: '#7c5cfc' },
   haiku: { name: 'Claude Haiku 4.5', in: 1, out: 5, color: '#06d6a0' },
 }
 

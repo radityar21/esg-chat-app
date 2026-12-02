@@ -20,13 +20,18 @@ export default {
   theme: {
     extend: {
       colors: {
+        // Theme colours are CSS variables (src/index.css): "white" is the foreground ink and "dark-*" the surfaces, so the
+        // same classes render the dark theme and the light theme. ink / snow are fixed colours for text on accent fills.
+        white: 'rgb(var(--c-fg) / <alpha-value>)',
+        ink: '#0a0e1a',
+        snow: '#ffffff',
         dark: {
-          900: '#0a0e1a',
-          800: '#0d1225',
-          700: '#111830',
-          600: '#1a2240',
-          500: '#243055',
-          400: '#2d3a66',
+          900: 'rgb(var(--c-d900) / <alpha-value>)',
+          800: 'rgb(var(--c-d800) / <alpha-value>)',
+          700: 'rgb(var(--c-d700) / <alpha-value>)',
+          600: 'rgb(var(--c-d600) / <alpha-value>)',
+          500: 'rgb(var(--c-d500) / <alpha-value>)',
+          400: 'rgb(var(--c-d400) / <alpha-value>)',
         },
         light: {
           50: '#f8fafc',
@@ -40,16 +45,16 @@ export default {
           800: '#1e293b',
         },
         accent: {
-          blue: '#4f8cf7',
-          teal: '#06d6a0',
-          purple: '#7c5cfc',
-          cyan: '#22d3ee',
+          blue: 'rgb(var(--c-blue) / <alpha-value>)',
+          teal: 'rgb(var(--c-teal) / <alpha-value>)',
+          purple: 'rgb(var(--c-purple) / <alpha-value>)',
+          cyan: 'rgb(var(--c-cyan) / <alpha-value>)',
         },
         esg: {
-          green: '#06d6a0',
-          amber: '#fbbf24',
-          red: '#ef4444',
-          teal: '#14b8a6',
+          green: 'rgb(var(--c-green) / <alpha-value>)',
+          amber: 'rgb(var(--c-amber) / <alpha-value>)',
+          red: 'rgb(var(--c-red) / <alpha-value>)',
+          teal: 'rgb(var(--c-esgteal) / <alpha-value>)',
         },
       },
       backgroundImage: {

@@ -255,7 +255,7 @@ export default function Compliance({ onNavigate }) {
                       <Button variant="ghost" icon={FileDiff} onClick={() => setShowDiff(!showDiff)}>{showDiff ? 'Hide' : 'Preview'} template update</Button>
                       {showDiff && (
                         <div className="grid grid-cols-2 gap-3 mt-3 text-xs">
-                          <div className="rounded-lg bg-black/30 p-3 border border-white/10"><div className="eyebrow mb-2">Current template</div><p className="text-white/60 leading-relaxed whitespace-pre-wrap">{a.templateBefore}</p></div>
+                          <div className="rounded-lg bg-white/[0.04] p-3 border border-white/10"><div className="eyebrow mb-2">Current template</div><p className="text-white/60 leading-relaxed whitespace-pre-wrap">{a.templateBefore}</p></div>
                           <div className="rounded-lg bg-esg-green/[0.06] p-3 border border-esg-green/25"><div className="eyebrow mb-2 text-esg-green">Proposed by AgentCore</div><p className="text-white/80 leading-relaxed whitespace-pre-wrap">{a.templateAfter}</p></div>
                         </div>
                       )}

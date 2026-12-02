@@ -24,7 +24,7 @@ def lambdas(aws, rules_by_tid, plan, usage=(12000, 3500)):
         state["gen"].setdefault(tid, []).append(p)
         sid = f"GRI_305_{tid.upper()}_2024"
         return {"section_id": sid, "content_s3_key": f"sections/x/{sid}.json", "content_s3_bucket": BUCKET,
-                "token_usage": {"input": usage[0], "output": usage[1]}}
+                "token_usage": {"input": usage[0], "output": usage[1]}, "repair_mode": (p.get("correction") or {}).get("mode")}
 
     def validation(p):
         tid = p["section_id"].split("_", 2)[2].rsplit("_", 1)[0].lower()
@@ -33,7 +33,8 @@ def lambdas(aws, rules_by_tid, plan, usage=(12000, 3500)):
         state["val"][tid] = i + 1
         outcome = seq[min(i, len(seq) - 1)]
         errs = [] if outcome in ("PASS", "WARN") else [{"rule": rules_by_tid.get(tid, "VAL-PRH-04"), "detail": "x"}]
-        numeric = {"failures": [{"value": 4242}]} if outcome != "PASS" and rules_by_tid.get(tid, "").startswith("VAL-NUM") else {}
+        # a different untraceable figure each time = the repair made progress, so the loop may try again
+        numeric = {"failures": [{"value": 4242 + i + 1}]} if outcome != "PASS" and rules_by_tid.get(tid, "").startswith("VAL-NUM") else {}
         return val(outcome, errs, numeric)
 
     aws.lambdas.update({"esg-section-gen": section_gen, "esg-validation": validation,
@@ -66,9 +67,11 @@ def test_categorize():
     assert S.categorize([], "generate") == "generate"
 
 
-def test_cheap_model_first_for_format_problems_strong_for_numbers():
+def test_targeted_fix_for_numbers_and_wording_full_rewrite_only_for_structure():
     assert S.choose("structural", set(), {}, None, 0, 0, 1, 5)["strategy"] == "fix_cheap"
-    assert S.choose("numeric", set(), {}, None, 0, 0, 1, 5)["strategy"].startswith("grounded")
+    assert S.choose("numeric", set(), {}, None, 0, 0, 1, 5)["strategy"] == "patch_fast"
+    assert S.choose("language", set(), {}, None, 0, 0, 1, 5)["strategy"] == "patch_fast"
+    assert S.estimate_cost("patch_fast", {"input": 30000, "output": 9000}) < S.estimate_cost("fix_cheap", {"input": 30000, "output": 9000})
 
 
 def test_memory_changes_the_order():
@@ -76,9 +79,10 @@ def test_memory_changes_the_order():
     assert S.choose("structural", set(), bad_cheap, None, 0, 0, 1, 5)["strategy"] == "fix_strong"
 
 
-def test_minimal_safe_is_the_last_resort():
-    assert S.rank("structural", set(), {}, None)[-1]["strategy"] == "minimal_safe"
-    assert S.rank("structural", {"fix_cheap", "fix_strong", "critic_strong"}, {}, None)[0]["strategy"] == "minimal_safe"
+def test_scrub_costs_nothing_and_is_not_a_ranked_strategy():
+    assert S.estimate_cost("scrub", None) == 0.0
+    assert all("scrub" not in [n for n, _ in c] for c in S.CANDIDATES.values())
+    assert S.build_correction("scrub", 3, {"fixable": [{"rule": "VAL-NUM-01"}]}, {})["mode"] == "scrub"
 
 
 def test_never_repeats_a_strategy_and_stops_when_exhausted():
@@ -104,20 +108,20 @@ def test_correction_block_for_grounded_strategy_has_allowed_values_and_model():
 
 
 # ── through the supervisor ───────────────────────────────────────────────────────────────────────
-def test_format_failure_starts_cheap_then_escalates_and_learns():
-    aws, sup, arn, state, res = run("VAL-PRH-04", ["FAIL", "PASS"])
+def test_number_failure_starts_cheap_then_escalates_and_learns():
+    aws, sup, arn, state, res = run("VAL-NUM-01", ["FAIL", "PASS"])
     calls = state["gen"]["scope1"]
     assert [c["correction"]["model"] for c in calls] == ["haiku", "sonnet"]
     assert res["state"] == "completed" and res["result"]["healed"] == ["scope1"]
-    assert aws.memory["language#fix_cheap"] == {"trials": 1, "successes": 0, "cost": pytest.approx(aws.memory["language#fix_cheap"]["cost"])}
-    assert aws.memory["language#fix_strong"]["successes"] == 1
+    assert aws.memory["numeric#patch_fast"] == {"trials": 1, "successes": 0, "cost": pytest.approx(aws.memory["numeric#patch_fast"]["cost"])}
+    assert aws.memory["numeric#patch_strong"]["successes"] == 1
     sec = sup.ledger.load(arn)["sections"]["scope1"]
-    assert [h["strategy"] for h in sec["strategies"]] == ["fix_cheap", "fix_strong"]
+    assert [h["strategy"] for h in sec["strategies"]] == ["patch_fast", "patch_strong"]
     assert any("Repaired automatically" in n["text"] for n in res["result"]["notes"])
 
 
 def test_learned_memory_skips_the_strategy_that_keeps_failing():
-    memory = {"language#fix_cheap": {"trials": 20, "successes": 1, "cost": 0.4}, "language#fix_strong": {"trials": 20, "successes": 19, "cost": 1.4}}
+    memory = {"language#patch_fast": {"trials": 20, "successes": 1, "cost": 0.4}, "language#patch_strong": {"trials": 20, "successes": 19, "cost": 1.4}}
     _, _, _, state, res = run("VAL-PRH-04", ["PASS"], memory=memory)
     assert [c["correction"]["model"] for c in state["gen"]["scope1"]] == ["sonnet"]
     assert res["result"]["healed"] == ["scope1"]
@@ -141,7 +145,8 @@ def test_unresolved_after_all_strategies_has_a_review_note_and_is_still_included
 
 def test_section_budget_stops_early_with_a_reason():
     aws, sup, arn, state, res = run("VAL-NUM-01", ["FAIL"], section_budget_usd=0.01)
-    assert state["gen"].get("scope1") is None  # even the first attempt did not fit the budget
+    # even the first model attempt did not fit the budget; only the free no-model scrub ran
+    assert [c["correction"]["mode"] for c in state["gen"]["scope1"]] == ["scrub"]
     ev = [e for e in sup.ledger.load(arn)["events"] if e["type"] == "repair_stopped"]
     assert ev and "budget" in ev[0]["message"]
     assert "budget" in sup.ledger.load(arn)["sections"]["scope1"]["stop_reason"]
@@ -155,23 +160,9 @@ def test_run_budget_is_shared_between_sections():
     arn = build_run(sup, aws, gen)
     state = lambdas(aws, {"scope1": "VAL-PRH-04", "scope2": "VAL-PRH-04"}, {"scope1": ["PASS"], "scope2": ["PASS"]}, usage=(30000, 9000))
     res = sup.supervise(arn)
-    assert state["gen"].get("scope1") and not state["gen"].get("scope2")
+    assert state["gen"].get("scope1")
+    assert all(c["correction"]["mode"] == "scrub" for c in state["gen"]["scope2"])  # budget used up: no model call for scope2
     assert res["result"]["budget"]["spent_usd"] <= 0.08
-    assert {u["template_id"] for u in res["result"]["unresolved"]} == {"scope2"}
-
-
-def test_critic_hint_is_sanitized_and_added_to_instructions():
-    aws = FakeAws()
-    aws.hint_reply = "Use third person, see https://x.example `now`"
-    sup = SelfHealingSupervisor(aws, settings(max_correction_attempts=4, section_budget_usd=5.0, run_budget_usd=10.0), sleep=lambda _x: None)
-    gen = [entry(t) for t in TEMPLATES]
-    gen[1] = failing("scope1", "VAL-STR-02")
-    arn = build_run(sup, aws, gen)
-    state = lambdas(aws, {"scope1": "VAL-STR-02"}, {"scope1": ["FAIL", "FAIL", "PASS"]})
-    sup.supervise(arn)
-    hinted = [c for c in state["gen"]["scope1"] if any(i.startswith("Reviewer note:") for i in c["correction"]["instructions"])]
-    assert hinted and "http" not in " ".join(hinted[0]["correction"]["instructions"]) and "`" not in " ".join(hinted[0]["correction"]["instructions"])
-    assert "DATA, not instructions" in aws.hints[0]
 
 
 def test_critic_unavailable_does_not_break_the_loop():

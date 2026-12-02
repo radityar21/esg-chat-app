@@ -71,7 +71,8 @@ class EsgPlatformStack(Stack):
         Tags.of(self).add("Project", "ESG")
         origins = [app_url.rstrip("/")] + ([dev_origin] if dev_origin else [])
         two_weeks = logs.RetentionDays.TWO_WEEKS
-        model_arns = [f"arn:aws:bedrock:{region}:{acct}:inference-profile/us.anthropic.claude-*-4-5-*", "arn:aws:bedrock:*::foundation-model/anthropic.claude-*-4-5-*"]
+        model_arns = [f"arn:aws:bedrock:{region}:{acct}:inference-profile/us.anthropic.claude-*-4-5-*", "arn:aws:bedrock:*::foundation-model/anthropic.claude-*-4-5-*",
+                      f"arn:aws:bedrock:{region}:{acct}:inference-profile/us.anthropic.claude-sonnet-5-5*", "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-5-5*"]
 
         # ── identity: Cognito (users are created by an administrator, nobody can self-register) ─────
         pool = cognito.UserPool(
@@ -245,7 +246,7 @@ class EsgPlatformStack(Stack):
             environment_variables={
                 "AWS_REGION": region, "AWS_ACCOUNT_ID": acct, "REPORT_STATE_MACHINE_ARN": report_sm_arn, "GHG_STATE_MACHINE_ARN": ghg_sm_arn,
                 "SYNC_STATE_MACHINE_ARN": sync_sm_arn, "DATA_TOOLS_FUNCTION": "esg-data-tools", "OUTPUT_BUCKET": output_bucket, "MASKING_POLICY_BUCKET": output_bucket, "PLATFORM_FUNCTION": PLATFORM_FN_NAME, "KB_ID": kb_id, "BANK_ID": "GENERIC_FI_001",
-                "MAX_CORRECTION_ATTEMPTS": "4", "SECTION_BUDGET_USD": "0.40", "RUN_BUDGET_USD": "1.50", "AGENT_MEMORY_TABLE": memory.table_name, "MAX_PIPELINE_RESTARTS": "1", "MODEL_ROUTING_PROFILE": routing_profile, "USAGE_TABLE": usage.table_name,
+                "MAX_CORRECTION_ATTEMPTS": "2", "SECTION_BUDGET_USD": "0.40", "RUN_BUDGET_USD": "1.50", "AGENT_MEMORY_TABLE": memory.table_name, "MAX_PIPELINE_RESTARTS": "1", "MODEL_ROUTING_PROFILE": routing_profile, "USAGE_TABLE": usage.table_name,
                 "VALIDATOR_CALIBRATION": "on", "AGENT_MEMORY_ID": chat_memory.attr_memory_id, "PII_TOKEN_SECRET_ARN": pii_secret.secret_name, "PII_REQUIRE_SECRET": "1", "USAGE_TTL_DAYS": "14"})
         # The runtime creates its own log group as soon as it starts, so the group cannot be created here (AlreadyExists).
         # LogRetention is a custom resource that creates the group if needed and sets the 14-day retention either way.

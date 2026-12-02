@@ -312,7 +312,7 @@ export default function Chat({ seed, onSeedUsed }) {
 
       {/* Input */}
       <div className={`p-6 border-t backdrop-blur-sm ${
-        isDark ? 'border-white/[0.06] bg-dark-800/30' : 'border-gray-100 bg-white/80'
+        isDark ? 'border-white/[0.06] bg-dark-800/30' : 'border-gray-100 bg-snow/80'
       }`}>
         <div className="flex gap-3 max-w-4xl mx-auto">
           <div className="flex-1 relative">
@@ -321,11 +321,11 @@ export default function Chat({ seed, onSeedUsed }) {
               className={`w-full rounded-xl px-5 py-3.5 text-sm focus:outline-none transition-all ${
                 isDark
                   ? 'bg-white/[0.04] border border-white/[0.08] text-white placeholder-white/30 focus:border-accent-blue/40 focus:ring-1 focus:ring-accent-blue/20'
-                  : 'bg-gray-50 border border-gray-200 text-gray-800 placeholder-gray-400 focus:border-accent-blue/50 focus:ring-1 focus:ring-accent-blue/20 focus:bg-white'
+                  : 'bg-gray-50 border border-gray-200 text-gray-800 placeholder-gray-400 focus:border-accent-blue/50 focus:ring-1 focus:ring-accent-blue/20 focus:bg-snow'
               }`} />
           </div>
           <button onClick={send} disabled={loading || !input.trim()}
-            className="px-5 py-3.5 rounded-xl bg-gradient-to-r from-accent-blue to-accent-teal text-white text-sm font-medium hover:opacity-90 disabled:opacity-30 disabled:cursor-not-allowed transition-all shadow-neon-blue hover:shadow-neon-green">
+            className="px-5 py-3.5 rounded-xl bg-gradient-to-r from-accent-blue to-accent-teal text-snow text-sm font-medium hover:opacity-90 disabled:opacity-30 disabled:cursor-not-allowed transition-all shadow-neon-blue hover:shadow-neon-green">
             <Send className="w-4 h-4" />
           </button>
         </div>

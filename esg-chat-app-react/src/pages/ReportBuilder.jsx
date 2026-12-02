@@ -231,14 +231,14 @@ function TemplatePanel({ templateKey, isAdmin }) {
             {t.data.placeholders?.length > 0 && <div className="text-[10px] text-white/40 mb-2">Data placeholders (must stay): <span className="font-mono text-white/60">{t.data.placeholders.join(' ')}</span></div>}
             {editing ? (
               <div className="space-y-2">
-                <textarea value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} className="w-full h-[420px] rounded-xl bg-black/30 border border-white/10 p-3 text-xs font-mono text-white/85 leading-relaxed" />
+                <textarea value={text} onChange={(e) => setText(e.target.value)} spellCheck={false} className="w-full h-[420px] rounded-xl bg-white/[0.04] border border-white/10 p-3 text-xs font-mono text-white/85 leading-relaxed" />
                 <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="What changed and why (shown in the history)" className="w-full rounded-xl bg-white/[0.05] border border-white/10 px-3 py-2 text-sm text-white" />
                 {problems.length > 0 && <ul className="text-xs text-esg-red space-y-1">{problems.map((p) => <li key={p} className="flex gap-1.5"><AlertTriangle size={12} className="mt-0.5 shrink-0" />{p}</li>)}</ul>}
                 <div className="flex gap-2"><Button icon={Save} onClick={saveDraft} disabled={busy || !note.trim()}>Save as draft</Button><Button variant="ghost" onClick={() => setEditing(false)}>Cancel</Button></div>
               </div>
             ) : current && (
               <>
-                <pre className="h-[420px] overflow-y-auto whitespace-pre-wrap rounded-xl bg-black/30 border border-white/[0.06] p-3 text-xs font-mono text-white/75 leading-relaxed">{current.text}</pre>
+                <pre className="h-[420px] overflow-y-auto whitespace-pre-wrap rounded-xl bg-white/[0.04] border border-white/[0.06] p-3 text-xs font-mono text-white/75 leading-relaxed">{current.text}</pre>
                 {isAdmin && current.status !== 'published' && (
                   <div className="mt-2"><Button icon={current.status === 'draft' ? Upload : RotateCcw} onClick={() => publish(current.version)} disabled={busy}>{current.status === 'draft' ? `Publish ${current.version}` : `Restore ${current.version}`}</Button></div>
                 )}

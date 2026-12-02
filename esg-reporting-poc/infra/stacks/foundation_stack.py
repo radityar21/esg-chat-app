@@ -83,7 +83,8 @@ class EsgFoundationStack(Stack):
                         default_arguments={"--enable-glue-datacatalog": "true", "--job-language": "python", "--TempDir": f"s3://{raw.bucket_name}/tmp/glue/"})
 
         # ── Lambdas ─────────────────────────────────────────────────────────────────────────────
-        model_arns = [f"arn:aws:bedrock:{region}:{acct}:inference-profile/us.anthropic.claude-*-4-5-*", "arn:aws:bedrock:*::foundation-model/anthropic.claude-*-4-5-*"]
+        model_arns = [f"arn:aws:bedrock:{region}:{acct}:inference-profile/us.anthropic.claude-*-4-5-*", "arn:aws:bedrock:*::foundation-model/anthropic.claude-*-4-5-*",
+                      f"arn:aws:bedrock:{region}:{acct}:inference-profile/us.anthropic.claude-sonnet-5-5*", "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-5-5*"]
         kb_bucket_arn = kb_docs.bucket_arn
         lambda_role = iam.Role(self, "LambdaRole", role_name="ESGLambdaRole", assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
                                managed_policies=[iam.ManagedPolicy.from_aws_managed_policy_name("service-role/AWSLambdaBasicExecutionRole")])

@@ -154,7 +154,7 @@ function FinOps({ empty }) {
     return () => clearInterval(id)
   }, [live, cache, batch])
 
-  const chart = SUBSIDIARIES.map((s) => ({ name: s.short, 'All Sonnet 4.5': Number(usage[s.id].base.toFixed(2)), 'With smart routing': Number(usage[s.id].opt.toFixed(2)) }))
+  const chart = SUBSIDIARIES.map((s) => ({ name: s.short, 'All Sonnet 5.5': Number(usage[s.id].base.toFixed(2)), 'With smart routing': Number(usage[s.id].opt.toFixed(2)) }))
   const totBase = Object.values(usage).reduce((a, u) => a + u.base, 0)
   const totOpt = Object.values(usage).reduce((a, u) => a + u.opt, 0)
   const totTok = Object.values(usage).reduce((a, u) => a + u.tokens, 0)
@@ -179,7 +179,7 @@ function FinOps({ empty }) {
                 <XAxis dataKey="name" tick={axisTick} axisLine={false} tickLine={false} />
                 <YAxis tick={axisTick} axisLine={false} tickLine={false} tickFormatter={(v) => '$' + v} />
                 <Tooltip {...tooltipProps} formatter={(v) => '$' + v} /><Legend wrapperStyle={{ fontSize: 11 }} />
-                <Bar dataKey="All Sonnet 4.5" fill="rgba(255,255,255,0.25)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="All Sonnet 5.5" fill="rgba(255,255,255,0.25)" radius={[4, 4, 0, 0]} isAnimationActive={false} />
                 <Bar dataKey="With smart routing" fill={C.teal} radius={[4, 4, 0, 0]} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
@@ -228,7 +228,7 @@ function FinOps({ empty }) {
             <tr className="border-t-2 border-white/15"><td colSpan={4} className="px-6 py-3 text-white font-semibold">Total per run</td><td className="text-right text-white/60 tabular-nums">${cost.baseline.toFixed(2)}</td><td className="text-right px-6 text-esg-green font-bold tabular-nums">${cost.optimized.toFixed(2)}</td></tr>
           </tbody>
         </table>
-        <p className="text-[10px] text-white/30 px-6 py-3">List prices (USD per 1M tokens): Sonnet 4.5 $3 in / $15 out; Haiku 4.5 $1 in / $5 out. Caching assumes 60% of input is a static prefix read at 10% of price; batch assumes a 50% discount. Illustrative, verify before external use.</p>
+        <p className="text-[10px] text-white/30 px-6 py-3">List prices (USD per 1M tokens): Sonnet 5.5 $2.2 in / $11 out; Haiku 4.5 $1 in / $5 out. Caching assumes 60% of input is a static prefix read at 10% of price; batch assumes a 50% discount. Illustrative, verify before external use.</p>
       </Panel>
     </div>
   )

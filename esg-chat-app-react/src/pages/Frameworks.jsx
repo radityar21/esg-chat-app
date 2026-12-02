@@ -76,7 +76,7 @@ function DiffView() {
           {FRAMEWORKS.map((f) => {
             const txt = renderDisclosure(topic, f.id)
             return (
-              <div key={f.id} className={`rounded-xl p-4 border min-h-[170px] ${txt ? 'bg-white/[0.03] border-white/[0.08]' : 'bg-black/20 border-dashed border-white/10'}`}>
+              <div key={f.id} className={`rounded-xl p-4 border min-h-[170px] ${txt ? 'bg-white/[0.03] border-white/[0.08]' : 'bg-white/[0.03] border-dashed border-white/10'}`}>
                 <div className="flex items-center justify-between mb-2.5">
                   <span className="text-xs font-semibold" style={{ color: f.color }}>{f.short}</span>
                   {txt && <span className="text-[10px] text-white/35">{topic.refs[f.id]}</span>}

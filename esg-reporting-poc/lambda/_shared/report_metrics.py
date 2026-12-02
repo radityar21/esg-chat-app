@@ -32,6 +32,7 @@ FIELD_GUIDE: dict[str, str] = {
     "ghg_summary.avg_pcaf_data_quality": PCAF_SCALE + ". Never describe it as 'out of 4' or on a 1-4 scale.",
     "scope1_facilities[].data_quality_score": "Facility activity-data quality tier, scale 1 (best) to 4. Not the PCAF score.",
     "derived_metrics.yoy_pct": "Pre-computed year-over-year changes in percent for each metric. Quote the one that matches the metric you describe.",
+    "derived_metrics.yoy_direction": "Direction word for each YoY change. A negative value is a decrease (turun), a positive value an increase (naik).",
     "derived_metrics.sectors": "Totals over ALL portfolio sectors (pcaf_sectors lists only the top 10) and cumulative shares of the top sectors.",
     "derived_metrics.facilities": "Totals over ALL Scope 1 facilities (scope1_facilities lists only the top 10).",
     "derived_metrics.energy": "Electricity consumption, REC coverage and the grid emission factors the ETL applied.",
@@ -117,6 +118,10 @@ def build_derived(ghg: dict[str, Any] | None, prior: dict[str, Any] | None, *, s
             "intensity_tco2e_per_fte": pct_change(ghg.get("intensity_tco2e_per_fte"), prior.get("intensity_tco2e_per_fte")),
         },
     }
+
+    # Words to use for each YoY change, so the narrative never says "rose" for a negative value
+    out["yoy_direction"] = {k: ("decrease (turun)" if v < 0 else "increase (naik)" if v > 0 else "no change (tetap)")
+                            for k, v in out["yoy_pct"].items() if isinstance(v, (int, float))}
 
     # Sectors: totals over all sectors plus the "other" bucket and cumulative top-N shares
     rows = [r for r in (pcaf_sectors or []) if isinstance(r, dict)]

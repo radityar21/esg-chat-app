@@ -3,15 +3,18 @@ import { createContext, useContext, useState, useEffect } from 'react'
 const ThemeContext = createContext()
 
 export function ThemeProvider({ children }) {
+  // Light is the default (dashboards and tables read better); dark stays available from the sidebar toggle.
   const [theme, setTheme] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return 'dark' // v3 UI is dark-only
+    try {
+      const saved = localStorage.getItem('esg-ui-theme') // new key: the old 'esg-theme' was always 'dark', not a user choice
+      return saved === 'dark' || saved === 'light' ? saved : 'light'
+    } catch {
+      return 'light'
     }
-    return 'dark'
   })
 
   useEffect(() => {
-    localStorage.setItem('esg-theme', theme)
+    localStorage.setItem('esg-ui-theme', theme)
     const root = document.documentElement
     if (theme === 'dark') {
       root.classList.add('dark')

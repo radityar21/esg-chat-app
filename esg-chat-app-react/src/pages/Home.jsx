@@ -52,7 +52,7 @@ export default function Home({ onNavigate }) {
             ESG compliance, climate scenarios and financed-emissions analytics in one AI-governed platform, built on Amazon Bedrock.
           </p>
           <div className="flex gap-3 mt-7">
-            <button onClick={() => onNavigate('compliance')} className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-accent-blue to-accent-teal text-dark-900 font-semibold text-sm shadow-neon-blue hover:brightness-110 transition">Open readiness score</button>
+            <button onClick={() => onNavigate('compliance')} className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-accent-blue to-accent-teal text-ink font-semibold text-sm shadow-neon-blue hover:brightness-110 transition">Open readiness score</button>
             <button onClick={() => onNavigate('governance')} className="px-5 py-2.5 rounded-xl bg-white/10 border border-white/15 text-white text-sm hover:bg-white/15 transition backdrop-blur">See AI governance live</button>
           </div>
         </div>

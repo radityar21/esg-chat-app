@@ -18,7 +18,7 @@ BUCKET = "esg-output-reports-test"
 
 
 def settings(**kw) -> Settings:
-    base = dict(output_bucket=BUCKET, report_state_machine_arn="arn:aws:states:us-east-1:1:stateMachine:Report",
+    base = dict(repair_parallelism=1, output_bucket=BUCKET, report_state_machine_arn="arn:aws:states:us-east-1:1:stateMachine:Report",
                 ghg_state_machine_arn="arn:aws:states:us-east-1:1:stateMachine:Ghg", max_correction_attempts=2, max_wait_seconds=60, poll_seconds=1)
     base.update(kw)
     return Settings(**base)
@@ -60,7 +60,8 @@ def install_lambdas(aws: FakeAws, gen_plan: dict[str, list[str]]):
         tid = p["section_id"]
         state["gen"].setdefault(tid, []).append(p)
         sid = f"GRI_305_{tid.upper()}_2024"
-        return {"section_id": sid, "content_s3_key": f"sections/x/{sid}.json", "content_s3_bucket": BUCKET}
+        return {"section_id": sid, "content_s3_key": f"sections/x/{sid}.json", "content_s3_bucket": BUCKET,
+                "repair_mode": (p.get("correction") or {}).get("mode")}
 
     def validation(p):
         tid = p["section_id"].split("_", 2)[2].rsplit("_", 1)[0].lower()
@@ -97,9 +98,11 @@ def test_repairs_failed_section_with_corrective_prompt_and_reassembles(env):
     assert res["state"] == "completed"
     assert res["result"]["healed"] == ["scope1"]
     calls = state["gen"]["scope1"]
-    assert len(calls) == 2  # attempt 1 failed re-validation, attempt 2 passed
-    assert calls[0]["correction"]["attempt"] == 1
+    assert len(calls) == 2  # targeted fix failed the same way, the no-model scrub passed
+    assert calls[0]["correction"]["attempt"] == 1 and calls[0]["correction"]["mode"] == "patch"
+    assert calls[0]["correction"]["content_s3_key"].endswith("GRI_305_SCOPE1_2024.json") and calls[0]["correction"]["rules"] == ["VAL-PRH-04"]
     assert any("third person" in i.lower() for i in calls[0]["correction"]["instructions"])
+    assert calls[1]["correction"]["mode"] == "scrub"
     assert "scope2" not in state["gen"]  # healthy sections are never touched
     asm = [c for c in aws.calls if c[1] == "esg-assembly-doc"]
     assert len(asm) == 1 and len(asm[0][2]["sections"]) == len(TEMPLATES)
@@ -139,17 +142,19 @@ def test_missing_section_is_generated_and_added(env):
     assert state["gen"]["intensity"][0]["correction"]["attempt"] == 1
 
 
-def test_stops_after_max_attempts(env):
+def test_stops_when_the_same_problem_comes_back(env):
     aws, s, sup = env
     gen = [entry(t) for t in TEMPLATES]
-    gen[1] = entry("scope1", "INCLUDED_WITH_WARNINGS", val("FAIL", [{"rule": "VAL-PRH-05", "detail": "Marketing"}]))
+    gen[1] = entry("scope1", "INCLUDED_WITH_WARNINGS", val("FAIL", [{"rule": "VAL-PRH-04", "detail": "First person"}]))
     arn = build_run(sup, aws, gen)
     state = install_lambdas(aws, {"scope1": ["FAIL"]})
 
     res = sup.supervise(arn)
 
-    assert len(state["gen"]["scope1"]) == s.max_correction_attempts == 2
+    modes = [c["correction"]["mode"] for c in state["gen"]["scope1"]]
+    assert modes == ["patch", "scrub"]  # no second model attempt: the same rule failed again
     assert res["state"] == "escalated"
+    assert "same problem" in sup.ledger.load(arn)["sections"]["scope1"]["stop_reason"]
     assert res["result"]["unresolved"][0]["template_id"] == "scope1"
     assert res["result"]["reassembled"]  # newest content is still included
 
@@ -250,3 +255,17 @@ def test_ghg_pipeline_is_supervised_without_report_healing(env):
     aws.finish(arn, "SUCCEEDED", {"inventory_result": {"inventory": {"s3_key": "ghg/2024/inventory.json"}}})
     res = sup.supervise(started["execution_id"])  # short id resolves through the stored metadata
     assert res["state"] == "completed" and res["result"]["pipeline"] == "ghg_inventory"
+
+
+def test_sections_are_repaired_in_parallel_with_one_shared_budget():
+    aws = FakeAws()
+    sup = SelfHealingSupervisor(aws, settings(repair_parallelism=3, run_budget_usd=5.0, section_budget_usd=1.0), sleep=lambda _x: None)
+    gen = [entry(t) for t in TEMPLATES]
+    for i in (1, 2, 3):
+        gen[i] = entry(TEMPLATES[i], "INCLUDED_WITH_WARNINGS", val("FAIL", [{"rule": "VAL-PRH-04", "detail": "we"}]))
+    arn = build_run(sup, aws, gen)
+    state = install_lambdas(aws, {t: ["PASS"] for t in TEMPLATES})
+    res = sup.supervise(arn)
+    assert sorted(res["result"]["healed"]) == sorted(TEMPLATES[1:4])
+    assert "reserved_usd" not in res["result"]["budget"]
+    assert any(e["type"] == "repair_started" and "3 at a time" in e["message"] for e in sup.ledger.load(arn)["events"])

@@ -51,6 +51,9 @@ METRICS: list[dict] = [
     {"id": "regulatory_fines_idr", "pillar": "governance", "topic": "compliance", "label": "Regulatory fines", "unit": "IDR", "ref": "GRI 2-27", "applies": "all", "required": True},
     {"id": "data_breaches", "pillar": "governance", "topic": "privacy", "label": "Customer data breaches", "unit": "incidents", "ref": "GRI 418-1", "applies": "all", "required": True},
     {"id": "esg_committee", "pillar": "governance", "topic": "oversight", "label": "Board-level ESG committee", "unit": "yes/no", "ref": "IFRS S2 para 6", "applies": "all", "required": False},
+    # governance indicators the report's ESG scorecard needs; when missing they appear as data alerts, not as a system gap
+    {"id": "climate_policy", "pillar": "governance", "topic": "oversight", "label": "Board-approved climate policy", "unit": "yes/no", "ref": "IFRS S2 para 14 / POJK 51/2017", "applies": "all", "required": True},
+    {"id": "climate_targets_set", "pillar": "governance", "topic": "oversight", "label": "Quantitative climate targets (e.g. SBTi)", "unit": "yes/no", "ref": "IFRS S2 para 33 / GRI 305-5", "applies": "all", "required": True},
     # finance
     {"id": "loan_book_idr", "pillar": "finance", "topic": "loan_book", "label": "Loan / financing book", "unit": "IDR", "ref": "POJK 51/2017", "applies": LENDING, "required": True},
     {"id": "sustainable_finance_idr", "pillar": "finance", "topic": "sustainable_finance", "label": "Sustainable finance (KUBL)", "unit": "IDR", "ref": "POJK 51/2017 KUBL / TKBI", "applies": LENDING, "required": True},

@@ -17,7 +17,9 @@ import EsgMetrics from './pages/EsgMetrics'
 import UserManagement from './pages/UserManagement'
 import AuthGate from './components/AuthGate'
 
-const ORDER = NAV.flatMap((g) => g.items.filter((i) => !i.adminOnly).map((i) => i.id))
+// Presenter shortcuts keep their original numbering, independent of the sidebar layout
+const ORDER = ['home', 'compliance', 'frameworks', 'portfolio', 'governance', 'ghg', 'datahub', 'accounting', 'metrics']
+  .filter((id) => NAV.some((g) => g.items.some((i) => i.id === id)))
 
 function AppContent() {
   const [page, setPageRaw] = useState('home')

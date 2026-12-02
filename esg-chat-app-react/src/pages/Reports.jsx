@@ -11,6 +11,8 @@ const STATUS = {
   RUNNING: { icon: Loader2, tone: 'amber', label: 'Running' },
 }
 
+const mmss = (t) => (t == null ? '—' : `${Math.floor(t / 60)}m ${t % 60}s`)
+
 export default function Reports() {
   const [executions, setExecutions] = useState([])
   const [agentRuns, setAgentRuns] = useState({})
@@ -84,7 +86,11 @@ export default function Reports() {
                       <td className="px-6 py-3.5"><span className="text-white/75">{ex.start_time ? new Date(ex.start_time).toLocaleDateString() : '—'}</span><div className="text-[10px] text-white/30 mt-0.5">{ex.start_time ? new Date(ex.start_time).toLocaleTimeString() : ''}</div></td>
                       <td className="px-6 py-3.5"><Pill tone="purple">{ex.framework || '—'}</Pill></td>
                       <td className="px-6 py-3.5 text-white/60">{ex.reporting_year || '—'}</td>
-                      <td className="px-6 py-3.5 text-white/60">{ex.duration_seconds ? `${Math.floor(ex.duration_seconds / 60)}m ${ex.duration_seconds % 60}s` : '—'}</td>
+                      <td className="px-6 py-3.5 text-white/60">{ex.duration_seconds ? <>
+                        <div>{mmss(ex.duration_seconds)}{ex.agent_running ? '+' : ''}</div>
+                        {ex.agent_seconds != null && <div className="text-[10px] text-white/40">pipeline {mmss(ex.pipeline_seconds)} · agent {mmss(ex.agent_seconds)}</div>}
+                        {ex.agent_running && <div className="text-[10px] text-esg-amber">agent still repairing</div>}
+                      </> : '—'}</td>
                       <td className="px-6 py-3.5"><Pill tone={st.tone}><st.icon size={11} className={ex.status === 'RUNNING' ? 'animate-spin' : ''} />{st.label}</Pill></td>
                       {platformEnabled && (
                         <td className="px-6 py-3.5">

@@ -56,11 +56,14 @@ from botocore.config import Config as BotoConfig
 # If an older deployment package lacks them, fall back to the previous behaviour.
 try:
     from model_routing import MODELS as _MODELS, resolve as _resolve_model, task_for_section as _task_for_section
+    from model_routing import response_text as _response_text, thinking_fields as _thinking_fields
     from pii_guard import mask_payload as _mask_payload
     from usage_meter import record as _record_usage
     import report_catalog as _catalog
 except ImportError:  # pragma: no cover
     _MODELS = None
+    _response_text = None
+    _thinking_fields = None
     _resolve_model = None
     _task_for_section = None
     _mask_payload = None
@@ -77,7 +80,7 @@ logger.setLevel(logging.INFO)
 ACCOUNT_ID: str = "061039769766"
 KB_BUCKET: str = f"esg-kb-documents-{ACCOUNT_ID}"
 SECTION_OUTPUT_BUCKET: str = f"esg-output-reports-{ACCOUNT_ID}"
-MODEL_ID: str = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+MODEL_ID: str = os.environ.get("SONNET_MODEL_ID", "us.anthropic.claude-sonnet-5-5")
 BEDROCK_REGION: str = "us-east-1"
 MAX_TOKENS: int = 12000
 TEMPERATURE: float = 0.0
@@ -368,6 +371,13 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         if pii_report:
             logger.warning(f"PII guard masked fields before generation: {json.dumps(pii_report)}")
 
+    # Targeted repair (AgentCore loop): change only the flagged fragments, or scrub them without a model
+    if correction and correction.get("mode") in ("patch", "scrub") and correction.get("content_s3_key"):
+        done = _repair_in_place(section_id, framework, reporting_year, execution_id, metrics_json, correction, language)
+        if done is not None:
+            return done
+        logger.info("Targeted repair found nothing to change: falling back to a full regeneration")
+
     # =========================================================================
     # STEP 1: Load prompts from S3
     # =========================================================================
@@ -490,26 +500,9 @@ Return ONLY valid JSON per the output contract.
             model_id = _MODELS[_forced]["id"]
     logger.info(f"Invoking model: {model_id} (task={routed_task}, correction={bool(correction)})")
 
-    request_body: dict[str, Any] = {
-        "anthropic_version": "bedrock-2023-05-31",
-        "max_tokens": MAX_TOKENS,
-        "temperature": TEMPERATURE,
-        "system": system_message,
-        "messages": [
-            {"role": "user", "content": user_message}
-        ]
-    }
-
     _t0 = time.time()
-    response = bedrock_client.invoke_model(
-        modelId=model_id,
-        contentType="application/json",
-        accept="application/json",
-        body=json.dumps(request_body)
-    )
-
-    response_body = json.loads(response["body"].read())
-    generated_text: str = response_body["content"][0]["text"]
+    response_body = _invoke(model_id, system_message, user_message, MAX_TOKENS)
+    generated_text: str = _text_of(response_body)
     stop_reason: str = str(response_body.get("stop_reason") or "")
     input_tokens: int = response_body["usage"]["input_tokens"]
     output_tokens: int = response_body["usage"]["output_tokens"]
@@ -597,6 +590,98 @@ Return ONLY valid JSON per the output contract.
 # KNOWLEDGE BASE RETRIEVAL (REQ-KB-06, REQ-KB-08, REQ-KB-09)
 # =============================================================================
 
+PATCH_SYSTEM = ("You correct fragments of an ESG report section that failed automated validation. Each fragment is JSON with a path and "
+                "a value (a string, or a small record such as a KPI card). Return ONLY a JSON object {\"fragments\": [{\"path\": [...], "
+                "\"value\": ...}]} with the same paths and corrected values of the same type. Keep the language, tone and length of each "
+                "fragment. Use ONLY numbers that appear in DATA INPUT, copied exactly; never calculate. If a figure is not in DATA INPUT, "
+                "remove it from the sentence or say it is not yet captured. A negative year-over-year value is a decrease, a positive one an "
+                "increase. Third person only, no marketing language, no estimating words (approximately, roughly).")
+
+
+def _repair_in_place(section_id: str, framework: str, reporting_year: int, execution_id: str, metrics: dict,
+                     correction: dict, language: str) -> dict | None:
+    """Patch (model rewrites only the flagged fragments) or scrub (no model). None when there is nothing to change."""
+    try:
+        from section_patch import apply_fragments, find_fragments, scrub
+    except ImportError:  # pragma: no cover
+        return None
+    bucket = correction.get("content_s3_bucket") or SECTION_OUTPUT_BUCKET
+    try:
+        content = json.loads(s3_client.get_object(Bucket=bucket, Key=correction["content_s3_key"])["Body"].read())
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"targeted repair: cannot read the current section ({exc})")
+        return None
+    values = correction.get("offending_values") or []
+    rules = correction.get("rules") or []
+    usage = {"input": 0, "output": 0}
+    model_id = "none"
+
+    if correction["mode"] == "scrub":
+        new, changes = scrub(content, values, rules, language)
+        if not changes:  # never fall through to a (paid) full regeneration from the free scrub step
+            return {"error": "scrub found nothing to remove", "section_id": section_id, "model_id": "none", "token_usage": usage}
+    else:
+        frags = find_fragments(content, values, rules, snippets=correction.get("snippets"))
+        if not frags:
+            return None
+        forced = correction.get("model")
+        model_id = _MODELS[forced]["id"] if _MODELS and forced in _MODELS else MODEL_ID
+        user = (f"## DATA INPUT\n{json.dumps(metrics)}\n\n## WHAT FAILED\n"
+                + "\n".join(f"- {i}" for i in (correction.get("instructions") or [])[:10])
+                + (f"\n- Figures not traceable to DATA INPUT: {', '.join(str(v) for v in values[:12])}" if values else "")
+                + f"\n\n## FRAGMENTS\n{json.dumps(frags, ensure_ascii=False)}\n\nReturn the corrected fragments as JSON.")
+        t0 = time.time()
+        body = _invoke(model_id, PATCH_SYSTEM, user, 4000)
+        usage = {"input": body["usage"]["input_tokens"], "output": body["usage"]["output_tokens"]}
+        if _record_usage:
+            try:
+                _record_usage("corrector", model_id, usage["input"], usage["output"], execution_id=execution_id, section_id=section_id,
+                              source="section_patch", latency_ms=int((time.time() - t0) * 1000))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"usage metering failed: {exc}")
+        try:
+            out = _extract_json(_text_of(body))
+        except json.JSONDecodeError:
+            return {"error": "patch response is not valid JSON", "section_id": section_id, "model_id": model_id, "token_usage": usage}
+        new, changes = apply_fragments(content, out.get("fragments") or [], [f["path"] for f in frags])
+        if not changes:
+            return {"error": "patch changed nothing", "section_id": section_id, "model_id": model_id, "token_usage": usage}
+
+    meta = new.setdefault("metadata", {}) if isinstance(new, dict) else {}
+    meta.update({"correction_attempt": correction.get("attempt", 0), "repair_mode": correction["mode"],
+                 "generation_timestamp": datetime.now(timezone.utc).isoformat()})
+    full_section_id = f"{framework}_{section_id.upper()}_{reporting_year}"
+    eid = execution_id.split(":")[-1] if ":" in execution_id else execution_id
+    key = f"sections/{eid}/{full_section_id}.json"
+    s3_client.put_object(Bucket=SECTION_OUTPUT_BUCKET, Key=key, Body=json.dumps(new, ensure_ascii=False), ContentType="application/json")
+    logger.info(f"targeted repair ({correction['mode']}) changed {changes} fragment(s) of {full_section_id}")
+    return {"section_id": full_section_id, "content_s3_key": key, "content_s3_bucket": SECTION_OUTPUT_BUCKET, "model_id": model_id,
+            "token_usage": usage, "repair_mode": correction["mode"], "fragments_changed": changes}
+
+
+def _invoke(model_id: str, system: str, user: str, max_tokens: int) -> dict:
+    """One Messages call. Claude 5.x: up-front thinking off. If the model rejects temperature, retry once without it."""
+    body: dict[str, Any] = {"anthropic_version": "bedrock-2023-05-31", "max_tokens": max_tokens, "temperature": TEMPERATURE,
+                            "system": system, "messages": [{"role": "user", "content": user}]}
+    if _thinking_fields:
+        body.update(_thinking_fields(model_id))
+    try:
+        resp = bedrock_client.invoke_model(modelId=model_id, contentType="application/json", accept="application/json", body=json.dumps(body))
+    except Exception as exc:  # noqa: BLE001
+        if "temperature" not in str(exc).lower():
+            raise
+        logger.warning(f"{model_id} rejected temperature, retrying without it")
+        body.pop("temperature", None)
+        resp = bedrock_client.invoke_model(modelId=model_id, contentType="application/json", accept="application/json", body=json.dumps(body))
+    return json.loads(resp["body"].read())
+
+
+def _text_of(response_body: dict) -> str:
+    if _response_text:
+        return _response_text(response_body)
+    return response_body["content"][0]["text"]
+
+
 def _data_rules_block(metrics: dict) -> str:
     """Fixed rules for numbers. They apply to every template, so they live here and not in the S3 templates."""
     if not isinstance(metrics, dict) or "derived_metrics" not in metrics:
@@ -607,7 +692,8 @@ def _data_rules_block(metrics: dict) -> str:
             "- The total of all scopes is derived_metrics.total_tco2e (Scope 1 + Scope 2 market-based + Scope 3 Cat 15 gross). "
             "Scope 3 Cat 15 alone is never the total. Use derived_metrics.total_location_based_tco2e only when labelled location-based.\n"
             "- Year-over-year changes come from derived_metrics.yoy_pct (one value per metric). ghg_summary.yoy_change_pct is the "
-            "change of the TOTAL, not of intensity.\n"
+            "change of the TOTAL, not of intensity. Use derived_metrics.yoy_direction for the direction word: a negative value is a "
+            "decrease (turun), a positive value an increase (naik), also in KPI cards and insight boxes.\n"
             "- Shares and totals beyond the top-10 lists come from derived_metrics.sectors, derived_metrics.facilities and derived_metrics.energy.\n"
             "- avg_pcaf_data_quality is on a scale of 1 (best) to 5 (lowest). Facility data_quality_score is a different 1-4 tier.\n"
             "- field_guide explains each field; follow it.\n"
