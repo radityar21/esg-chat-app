@@ -482,6 +482,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 {_data_rules_block(metrics_json)}
 {_build_correction_block(correction)}
 {_language_block(language)}
+{_dates_block(metrics_json)}
 Generate the section for reporting_year={reporting_year}, framework={framework}, section_id={section_id}.
 Return ONLY valid JSON per the output contract.
 """
@@ -711,6 +712,26 @@ def _data_rules_block(metrics: dict) -> str:
             "- avg_pcaf_data_quality is on a scale of 1 (best) to 5 (lowest). Facility data_quality_score is a different 1-4 tier.\n"
             "- field_guide explains each field; follow it.\n"
             "- Keep the whole JSON compact (at most about 12 paragraphs, 4 tables and 4 charts) so it is never cut off.\n")
+
+
+def _quarter_after(today: "datetime.date") -> tuple[int, int]:
+    q = (today.month - 1) // 3 + 1
+    return (q + 1, today.year) if q < 4 else (1, today.year + 1)
+
+
+def _dates_block(metrics: dict) -> str:
+    """Today's date for the model: action timelines are relative to the report date, never a past quarter (it used to
+    copy 'Q3 2025' from the examples), and the provenance footnote uses the data date instead of an invented one."""
+    from datetime import datetime as _dt, timezone as _tz
+    today = _dt.now(_tz.utc).date()
+    nq, ny = _quarter_after(today)
+    as_of = (metrics or {}).get("data_as_of") if isinstance(metrics, dict) else None
+    return ("\n## DATES\n"
+            f"The report is generated on {today.isoformat()} (Q{(today.month - 1) // 3 + 1} {today.year}). Every timeline in "
+            f"priority_actions, top_recommendations and advisory text must be Q{nq} {ny} or later; never a quarter or year that "
+            "has already passed. Examples in these instructions show the format only.\n"
+            + (f"In the DATA PROVENANCE footnote write 'Validated: {as_of}' (the date the figures were read); do not invent a date.\n"
+               if as_of else "In the DATA PROVENANCE footnote leave out the 'Validated' date.\n"))
 
 
 def _summary_contract_block(template_key: str) -> str:

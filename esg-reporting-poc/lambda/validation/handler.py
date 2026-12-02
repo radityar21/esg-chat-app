@@ -201,7 +201,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         warnings.append({"rule": "VAL-STR-04", "detail": "Empty or invalid paragraphs"})
 
     # VAL-STR-05: Paragraph type enum
-    valid_types = {"narrative", "methodology", "footnote", "forward_looking"}
+    valid_types = {"narrative", "methodology", "footnote", "forward_looking", "marker"}  # marker: <<<TIER_BREAK>>> of the executive summary
     invalid_types = []
     for i, p in enumerate(paragraphs if isinstance(paragraphs, list) else []):
         ptype = p.get("paragraph_type", "")
@@ -359,13 +359,15 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if scale_hits:
         errors.append({"rule": "VAL-NUM-09", "detail": "PCAF data quality is on a 1-5 scale; the text uses a 1-4 scale"})
 
-    # VAL-NUM-07: Table↔Paragraph consistency
-    table_values = _extract_table_values(section_content)
-    para_values = set(p[0] for p in (_parse_token(v) for v, _sc, _u in NUMERIC_PATTERN.findall(all_text)) if p is not None)
-    for tv in table_values:
-        if tv not in WHITELISTED_VALUES and tv not in para_values:
-            if not _value_in_allowed(tv, para_values, TOLERANCE_TCO2E):
-                warnings.append({"rule": "VAL-NUM-07", "detail": f"Table value {tv} not found in paragraphs"})
+    # VAL-TIM-01: an action timeline that has already passed ("Q1 2025" in a report generated in 2026). Note, not a failure.
+    past = _past_quarters(advisory_text + " " + " ".join(
+        str(x.get("timeline", "")) for k in ("priority_actions", "top_recommendations", "advisory_recommendations")
+        for x in (section_content.get(k) or []) if isinstance(x, dict)))
+    if past:
+        warnings.append({"rule": "VAL-TIM-01", "detail": "Past timeline: " + ", ".join(f"Q{q} {y}" for q, y in past[:4])})
+
+    # VAL-NUM-07 (table figure not repeated in the text) was removed: tables present detail that the text need not repeat,
+    # so the note flagged correct sections. Figures with a unit (in text, tables, KPI cards) are still checked by VAL-NUM-01.
 
     # =========================================================================
     # PHASE 3: PROHIBITED CONTENT (§7.3)
@@ -610,9 +612,39 @@ def _check_direction(text: str, source_metrics: dict) -> list[dict]:
     return out
 
 
+# A total claim only counts when it is about the CURRENT year's total of all scopes. These clauses are about something else.
+_NOT_ALL_SCOPES = re.compile(
+    r"operational|operasional|scope\s*1\s*(?:\+|and|dan|&)\s*(?:scope\s*)?2(?!\s*(?:\+|,|and|dan|&)\s*(?:scope\s*)?3)"
+    r"|scope\s*1\s*(?:\+|and|dan|&)\s*(?:scope\s*)?2\s*only|tanpa scope\s*3|excluding scope\s*3",
+    re.IGNORECASE)
+_TARGET_OR_PROJECTION = re.compile(
+    r"\btarget|\bgoal|\baim\b|ambition|would|\bwill\b|could|projected|projection|forecast|scenario|pathway|trajectory|"
+    r"\bby 20[3-9]\d|\bin 20[3-9]\d|net.zero|\bakan\b|proyeksi|sasaran|skenario|lintasan|menjadi\s+\d",
+    re.IGNORECASE)
+_PRIOR_YEAR = re.compile(r"prior|previous|last year|preceding|baseline|base year|tahun (?:lalu|sebelumnya|dasar)|sebelumnya", re.IGNORECASE)
+# Clause boundaries inside a sentence: the figure must belong to the clause that names the total
+_CLAUSE_SPLIT = re.compile(r";|,\s*(?=(?:while|whereas|but|and|sementara|sedangkan|namun|dan)\b)|\b(?:while|whereas|sementara|sedangkan)\b",
+                           re.IGNORECASE)
+
+
+_QUARTER = re.compile(r"\b(?:Q|Kuartal\s*|Triwulan\s*)([1-4])\s*(20\d\d)\b", re.IGNORECASE)
+
+
+def _past_quarters(text: str, today: Any = None) -> list[tuple[int, int]]:
+    """Quarters in the text that ended before the current quarter."""
+    from datetime import datetime as _dt, timezone as _tz
+    now = today or _dt.now(_tz.utc).date()
+    cur = (now.year, (now.month - 1) // 3 + 1)
+    return list(dict.fromkeys((int(q), int(y)) for q, y in _QUARTER.findall(text or "") if (int(y), int(q)) < cur))
+
+
 def _check_totals(section: dict, factual_text: str, source_metrics: dict) -> list[dict]:
-    """VAL-NUM-08: the first emission figure after a 'total of all scopes' phrase must be total_tco2e
-    (or total_location_based_tco2e when the same sentence says location-based)."""
+    """VAL-NUM-08: a figure presented as the CURRENT year's total of all scopes must be total_tco2e
+    (or total_location_based_tco2e when the clause says location-based).
+
+    Not checked (they are not that claim): operational totals (Scope 1+2), targets and projections. A clause that names the
+    prior year may also show the prior-year total. Only the first emission figure of the same clause is compared, so
+    "total emissions fell 4.07%, while Scope 1 was 3,403 tCO2e" does not compare 3,403 with the total."""
     derived = (source_metrics.get("derived_metrics") or {}) if isinstance(source_metrics, dict) else {}
     tot, tot_loc = derived.get("total_tco2e"), derived.get("total_location_based_tco2e")
     if not isinstance(tot, (int, float)):
@@ -624,20 +656,24 @@ def _check_totals(section: dict, factual_text: str, source_metrics: dict) -> lis
             return []
     if tot is None:
         return []
+    prior = derived.get("prior_year") or {}
+    p_tot, p_loc = prior.get("total_tco2e"), prior.get("total_location_based_tco2e")
+    year = source_metrics.get("reporting_year") if isinstance(source_metrics, dict) else None
+    prior_year_re = re.compile(rf"\b{int(year) - 1}\b") if isinstance(year, int) or str(year or "").isdigit() else None
+
     out: list[dict] = []
     candidates: list[tuple[str, str]] = []
-    for k in section.get("kpi_highlights") or []:
+    for k in list(section.get("kpi_highlights") or []) + list(section.get("key_metrics") or []):
         if isinstance(k, dict):
-            candidates.append((str(k.get("label", "")), f"{k.get('value')} {k.get('unit') or ''}"))
-    for k in section.get("key_metrics") or []:
-        if isinstance(k, dict):
-            candidates.append((str(k.get("label", "")), f"{k.get('value')} {k.get('unit') or ''}"))
+            label = str(k.get("label", ""))
+            candidates.append((label, f"{k.get('value')} {k.get('unit') or ''}"))
     for sentence in re.split(r"(?<=[.;])\s+|\n", factual_text):
-        m = TOTAL_PHRASE.search(sentence)
-        if m:
-            candidates.append((sentence, sentence[m.start():m.start() + 160]))
+        for clause in _CLAUSE_SPLIT.split(sentence):
+            m = TOTAL_PHRASE.search(clause or "")
+            if m:
+                candidates.append((clause, clause[m.start():]))
     for label, text in candidates:
-        if not TOTAL_PHRASE.search(label):
+        if not TOTAL_PHRASE.search(label) or _NOT_ALL_SCOPES.search(label) or _TARGET_OR_PROJECTION.search(label):
             continue
         hit = next((h for h in NUMERIC_PATTERN.findall(text) if h[2].lower().startswith("t")), None)
         if not hit:
@@ -647,9 +683,14 @@ def _check_totals(section: dict, factual_text: str, source_metrics: dict) -> lis
             continue
         value, decimals = parsed
         mult = 1e6 if hit[1] else 1.0
-        targets = [tot] + ([tot_loc] if tot_loc is not None and re.search(r"location|lokasi", label, re.IGNORECASE) else [])
+        location = bool(re.search(r"location|lokasi", label, re.IGNORECASE))
+        targets = [tot] + ([tot_loc] if tot_loc is not None and location else [])
+        if _PRIOR_YEAR.search(label) or (prior_year_re and prior_year_re.search(label)):
+            targets += [v for v in (p_tot, p_loc if location else None) if isinstance(v, (int, float))]
         if not _matches(value, decimals, mult, set(targets)):
-            out.append({"rule": "VAL-NUM-08", "match": hit[0], "detail": f"Total {value * mult} tCO2e differs from total_tco2e {tot}"})
+            shown = value * mult
+            out.append({"rule": "VAL-NUM-08", "match": hit[0], "value": shown, "expected": tot,
+                        "detail": f"Total {shown} tCO2e differs from total_tco2e {tot}"})
             break
     return out
 

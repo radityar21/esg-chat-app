@@ -26,7 +26,7 @@ Rules:
 ### PRIORITY ACTIONS (field: "priority_actions")
 Generate 2-4 actions:
 - "action": Specific (not "reduce emissions" but "install solar+battery at top 5 diesel sites")
-- "timeline": Quarter + year (e.g., "Q3 2025")
+- "timeline": Quarter + year after the report date given under DATES (format example: "Q3 2027"; never a past quarter)
 - "expected_impact": Quantified (tCO₂e reduction or %)
 - "estimated_investment": IDR amount (order of magnitude OK)
 - "peer_reference": Which bank did this + what result
@@ -85,7 +85,7 @@ Include at least 1 peer comparison metric.
 ### DATA PROVENANCE (field: included in "footnotes" array — MANDATORY for ALL sections)
 
 At the END of each section, include a data provenance footnote:
-"📋 DATA PROVENANCE: Source: {source_system} | EF: {ef_source} ({ef_year}) | Methodology: {methodology} | Quality: {quality_tier} | Validated: {date} | Owner: Sustainability & ESG Division"
+"📋 DATA PROVENANCE: Source: {source_system} | EF: {ef_source} ({ef_year}) | Methodology: {methodology} | Quality: {quality_tier} | Validated: {data_as_of from DATA INPUT} | Owner: Sustainability & ESG Division"
 
 Source values by section:
 - scope1: Source="Facility Management System", EF="IPCC 2006 + DEFRA 2025", Methodology="GHG Protocol Corporate Standard"

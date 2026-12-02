@@ -46,6 +46,7 @@ from __future__ import annotations
 import json
 import time
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 import boto3
@@ -330,6 +331,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         "hr_metrics": hr_metrics,
         "reporting_year": reporting_year,
         "bank_id": bank_id,
+        # When the figures were read from the aggregated zone (right after this run's ETL). The report prints it as the
+        # validation date of the data, so the model never invents one.
+        "data_as_of": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
         "query_execution_ids": [
             ghg_result["execution_id"],
             pcaf_result["execution_id"],

@@ -172,6 +172,15 @@ _table_counter: int = 0
 # DATA INPUT of the run (Athena result incl. derived_metrics). Set per invocation. Every figure that assembly writes
 # itself (KPI cards, OJK table, methodology factors, PPTX charts) comes from here, never from constants.
 _DATA_INPUT: dict = {}
+_DATA_DATE: str = ""
+_VALIDATED = re.compile(r"((?:Validated|Divalidasi|Tervalidasi|Validasi)\s*:\s*)[^|\n]*", re.IGNORECASE)
+
+
+def _provenance(text: str) -> str:
+    """The 'Validated:' date of a DATA PROVENANCE footnote comes from the run, not from the model (it guessed dates)."""
+    if not isinstance(text, str) or not _DATA_DATE or "PROVENANCE" not in text.upper():
+        return text
+    return _VALIDATED.sub(lambda m: f"{m.group(1)}{_DATA_DATE} ", text).replace("  |", " |").rstrip()
 
 try:
     from report_metrics import build_derived, headline_kpis, pct_change
@@ -285,7 +294,7 @@ def _add_review_callout(doc: Document, section_data: dict) -> None:
         lines.append(f"• {rv.t(_LANG, 'tried')}: {tried}.")
     if stopped:
         lines.append(f"• {rv.t(_LANG, 'stopped')}: {stopped}.")
-    _boxed(doc, rv.t(_LANG, "box_title"), lines)
+    _boxed(doc, rv.t(_LANG, "box_title"), [dn.text(x, _LANG) for x in lines])
 
 
 def _add_missing_section(doc: Document, tid: str, level: int = 2) -> None:
@@ -535,7 +544,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     logger.info(f"AssemblyDocFn invoked: {len(event.get('sections', []))} sections")
 
-    global _DATA_INPUT, _EXCLUDED, _REPAIR_NOTES, _LANG
+    global _DATA_INPUT, _EXCLUDED, _REPAIR_NOTES, _LANG, _DATA_DATE
     _DATA_INPUT = event.get("data_input") if isinstance(event.get("data_input"), dict) else {}
     _EXCLUDED = [e for e in (event.get("excluded_sections") or []) if isinstance(e, dict)]
     _REPAIR_NOTES = event.get("review_notes") if isinstance(event.get("review_notes"), dict) else {}
@@ -552,6 +561,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     ts_str = event.get("generation_timestamp")
     timestamp = datetime.fromisoformat(ts_str) if ts_str else datetime.now(timezone.utc)
     ts_short = timestamp.strftime("%Y%m%d_%H%M%S")
+    # date printed as "Validated" in the provenance footnotes: when this run read the figures (athena_query), else today
+    _DATA_DATE = str(_DATA_INPUT.get("data_as_of") or timestamp.strftime("%Y-%m-%d"))
 
     order = SECTION_ORDER.get(framework, SECTION_ORDER["MULTI_FRAMEWORK"])
     sections = _sort_sections(sections, order)
@@ -902,7 +913,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
     if footnotes:
         _add_horizontal_rule(doc)
         for fn in footnotes:
-            p = doc.add_paragraph(fn)
+            p = doc.add_paragraph(_provenance(fn))
             _style_paragraph_type(p, "footnote")
 
     logger.info(f"Executive Summary 2-tier rendered (tier_break at paragraph {tier_break_idx})")
@@ -1290,7 +1301,7 @@ def _render_section_content(doc: Document, content: dict, section_data: dict) ->
     if footnotes:
         _add_horizontal_rule(doc)
         for fn in footnotes:
-            p = doc.add_paragraph(fn)
+            p = doc.add_paragraph(_provenance(fn))
             _style_paragraph_type(p, "footnote")
 
     # Memory cleanup

@@ -9,6 +9,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+try:
+    import display_numbers as _dn
+except ImportError:  # pragma: no cover
+    from _shared import display_numbers as _dn  # type: ignore
+
 BAD = {"FAIL", "RETRY", "FAIL_NO_RETRY"}
 
 TEXT = {
@@ -61,6 +66,7 @@ RULE_TEXT = {
         "VAL-NUM-05": "an intensity value does not match the source",
         "VAL-NUM-06": "source data inconsistency: weighted financed emissions exceed gross (ETL problem)",
         "VAL-NUM-08": "a figure is presented as the total of Scope 1+2+3 but is not the computed total",
+        "VAL-NUM-08v": "a figure is presented as the total of Scope 1+2+3 but is not the computed total (written: {shown} tCO₂e; computed total: {expected} tCO₂e)",
         "VAL-NUM-09": "the PCAF data quality score is described on the wrong scale (it is 1-5)",
         "VAL-NUM-10": "a year-over-year change is described in the wrong direction (increase vs decrease)",
         "VAL-PRH-02": "uses estimating or calculation language",
@@ -82,6 +88,7 @@ RULE_TEXT = {
         "VAL-NUM-05": "nilai intensitas tidak sama dengan data sumber",
         "VAL-NUM-06": "data sumber tidak konsisten: emisi terbobot lebih besar dari gross (masalah ETL)",
         "VAL-NUM-08": "ada angka yang disebut total Scope 1+2+3 tetapi bukan total yang dihitung",
+        "VAL-NUM-08v": "ada angka yang disebut total Scope 1+2+3 tetapi bukan total yang dihitung (tertulis: {shown} tCO₂e; total yang dihitung: {expected} tCO₂e)",
         "VAL-NUM-09": "skor kualitas data PCAF ditulis dengan skala yang salah (seharusnya 1-5)",
         "VAL-NUM-10": "perubahan year-over-year ditulis dengan arah yang salah (naik vs turun)",
         "VAL-PRH-02": "memakai bahasa estimasi atau perhitungan",
@@ -108,6 +115,7 @@ WARN_TEXT = {
         "VAL-NUM-03": "a percentage could not be matched to the source data{vals}",
         "VAL-NUM-07": "a table figure is not mentioned in the text{vals}",
         "VAL-PRH-03": "cites an outside source with 'according to'",
+        "VAL-TIM-01": "an action timeline is already in the past{vals}",
         "_other": "validator note: {detail}",
     },
     "id": {
@@ -118,6 +126,7 @@ WARN_TEXT = {
         "VAL-NUM-03": "ada persentase yang tidak dapat dicocokkan dengan data sumber{vals}",
         "VAL-NUM-07": "ada angka tabel yang tidak disebut di teks{vals}",
         "VAL-PRH-03": "mengutip sumber luar dengan 'according to'",
+        "VAL-TIM-01": "ada timeline aksi yang sudah lewat{vals}",
         "_other": "catatan validator: {detail}",
     },
 }
@@ -159,7 +168,7 @@ def assess(section_data: dict[str, Any] | None) -> dict[str, Any]:
         if r and r not in rules:
             rules.append(r)
         if r:
-            errors.append({"rule": r, "detail": str(e.get("detail") or "")})
+            errors.append({"rule": r, "detail": str(e.get("detail") or ""), "value": e.get("value"), "expected": e.get("expected")})
     warnings = [{"rule": str(w.get("rule", "")), "detail": str(w.get("detail") or "")} for w in val.get("warnings") or [] if w.get("rule")]
     values = [f.get("value") for f in ((val.get("numeric_results") or {}).get("failures") or []) if f.get("value") is not None]
     if outcome in BAD or (status == "INCLUDED_WITH_WARNINGS" and not outcome):
@@ -196,6 +205,15 @@ def reasons(lang: str, rules: list[str], errors: list[dict[str, str]] | None = N
         text = table.get(r) or (table["VAL-STR"] if r.startswith("VAL-STR") else r)
         if "{parts}" in text:
             text = text.format(parts=_parts(lang, detail.get(r, ""))) if r in detail else table["VAL-STR"]
+        if r == "VAL-NUM-08":  # name the figure that was written and the computed total
+            e8 = next((e for e in errors or [] if e.get("rule") == r), {})
+            shown, expected = e8.get("value"), e8.get("expected")
+            if shown is None:
+                nums = re.findall(r"-?\d+(?:\.\d+)?", e8.get("detail", ""))
+                shown, expected = (float(nums[0]), float(nums[1])) if len(nums) >= 2 else (None, None)
+            if isinstance(shown, (int, float)) and isinstance(expected, (int, float)):
+                # English grouping here; the document converts it to the report language once (display_numbers)
+                text = table["VAL-NUM-08v"].format(shown=_dn.number(shown, "en"), expected=_dn.number(expected, "en"))
         if text not in out:
             out.append(text)
     return out
@@ -208,7 +226,7 @@ def notes(lang: str, warnings: list[dict[str, str]] | None) -> list[str]:
     for w in warnings or []:
         r, d = w.get("rule", ""), w.get("detail", "")
         if r in table:
-            vals = _VALS_RE.findall(d) if r in ("VAL-NUM-03", "VAL-NUM-07") else []
+            vals = _VALS_RE.findall(d) if r in ("VAL-NUM-03", "VAL-NUM-07") else ([d.split(": ", 1)[-1]] if r == "VAL-TIM-01" and d else [])
             text = table[r].format(vals=f" ({vals[0]})" if vals else "")
         else:
             text = table["_other"].format(detail=d[:120] or r)
