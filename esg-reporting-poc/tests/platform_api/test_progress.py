@@ -39,8 +39,18 @@ def report_history(sections_done=2, total=3, finished=False):
 def test_report_steps_while_generating():
     steps = {s["key"]: s for s in P.sfn_steps("esg_report", report_history(), "RUNNING")}
     assert steps["validate"]["status"] == "done" and steps["etl"]["status"] == "done"
-    assert steps["generate"]["status"] == "running" and steps["generate"]["detail"] == "2/3 sections"
+    assert steps["generate"]["status"] == "running" and steps["generate"]["detail"] == "2/3 sections written"
     assert steps["assemble"]["status"] == "pending"
+
+
+def test_report_sections_counted_from_iteration_end_states():
+    # Real histories: the iteration events need not carry the Map's name; the Pass state that ends each iteration is counted
+    h = report_history(sections_done=0, total=10, finished=True)
+    h += [ev(100 + k, "PassStateEntered", "AccumulateSection") for k in range(4)]
+    h += [ev(120 + k, "PassStateEntered", "AccumulateWithWarning") for k in range(6)]
+    h += [ev(140 + k, "MapIterationSucceeded", mapIterationEventDetails={"name": "Iteration", "index": k}) for k in range(10)]
+    steps = {s["key"]: s for s in P.sfn_steps("esg_report", h, "SUCCEEDED")}
+    assert steps["generate"]["detail"] == "10/10 sections written · 6 flagged by validation"
 
 
 def test_report_steps_finished_and_agent_repair():

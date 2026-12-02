@@ -6,6 +6,7 @@ existed in the web timeline and the SNS e-mail. Text follows the report language
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 BAD = {"FAIL", "RETRY", "FAIL_NO_RETRY"}
@@ -20,10 +21,12 @@ TEXT = {
         "missing_title": "NOT GENERATED",
         "missing_body": "This section could not be generated automatically and must be written manually before publishing.",
         "appendix": "Review Notes",
-        "appendix_intro": ("Status of every section after automated validation. Sections marked 'Needs review' are included as drafts; "
-                           "figures listed in the detail column could not be traced to the source data."),
+        "appendix_intro": ("Status of every section after automated validation. Sections marked 'Needs review' are included as drafts and "
+                           "the detail column says what failed; figures in brackets could not be traced to the source data. For "
+                           "'Passed with notes' the detail column lists the notes to check."),
         "headers": ["Section", "Status", "Detail", "Automatic repair"],
         "st_ok": "Passed", "st_warn": "Passed with notes", "st_review": "Needs review", "st_missing": "Not generated",
+        "warn_repaired": "corrected by the automatic repair; check the corrected text",
         "none": "—",
         "pptx": "{n} of {total} sections need review before publishing. See the Review Notes appendix in the DOCX.",
         "pptx_ok": "All sections passed automated validation.",
@@ -37,10 +40,12 @@ TEXT = {
         "missing_title": "TIDAK BERHASIL DIBUAT",
         "missing_body": "Section ini tidak berhasil dibuat secara otomatis dan perlu ditulis manual sebelum dipublikasikan.",
         "appendix": "Lampiran: Catatan Review",
-        "appendix_intro": ("Status setiap section setelah validasi otomatis. Section berstatus 'Perlu review' dimasukkan sebagai draf; "
-                           "angka pada kolom detail tidak dapat ditelusuri ke data sumber."),
+        "appendix_intro": ("Status setiap section setelah validasi otomatis. Section berstatus 'Perlu review' dimasukkan sebagai draf dan "
+                           "kolom detail menjelaskan apa yang gagal; angka dalam kurung tidak dapat ditelusuri ke data sumber. Untuk "
+                           "'Lolos dengan catatan', kolom detail berisi catatan yang perlu dicek."),
         "headers": ["Section", "Status", "Detail", "Perbaikan otomatis"],
         "st_ok": "Lolos", "st_warn": "Lolos dengan catatan", "st_review": "Perlu review", "st_missing": "Tidak berhasil dibuat",
+        "warn_repaired": "dikoreksi oleh perbaikan otomatis; cek teks yang dikoreksi",
         "none": "—",
         "pptx": "{n} dari {total} section perlu direview sebelum dipublikasikan. Lihat Lampiran Catatan Review di DOCX.",
         "pptx_ok": "Semua section lolos validasi otomatis.",
@@ -63,6 +68,12 @@ RULE_TEXT = {
         "VAL-PRH-04": "uses first-person wording",
         "VAL-PRH-05": "uses marketing language",
         "VAL-STR": "the section structure is incomplete",
+        "VAL-STR-01": "the generated output is not a valid section (no readable content)",
+        "VAL-STR-02": "required parts are missing: {parts}",
+        "VAL-STR-05": "some parts have the wrong format: {parts}",
+        "VAL-STR-06": "the data table is missing (required for a quantitative section)",
+        "VAL-STR-07": "a table has rows with the wrong number of columns",
+        "VAL-STR-08": "the key metrics are missing (required for a quantitative section)",
     },
     "id": {
         "VAL-NUM-01": "memuat angka yang tidak ada di data sumber",
@@ -78,7 +89,45 @@ RULE_TEXT = {
         "VAL-PRH-04": "memakai sudut pandang orang pertama",
         "VAL-PRH-05": "memakai bahasa pemasaran",
         "VAL-STR": "struktur section tidak lengkap",
+        "VAL-STR-01": "hasil yang dibuat bukan section yang valid (tidak ada isi yang terbaca)",
+        "VAL-STR-02": "bagian wajib tidak ada: {parts}",
+        "VAL-STR-05": "format beberapa bagian salah: {parts}",
+        "VAL-STR-06": "tabel data tidak ada (wajib untuk section kuantitatif)",
+        "VAL-STR-07": "ada tabel dengan jumlah kolom per baris yang tidak sama",
+        "VAL-STR-08": "key metrics tidak ada (wajib untuk section kuantitatif)",
     },
+}
+
+# Notes behind "Passed with notes": validator warnings, in plain language
+WARN_TEXT = {
+    "en": {
+        "VAL-STR-03": "the section id has an unexpected format",
+        "VAL-STR-04": "some paragraphs are empty",
+        "VAL-STR-09": "the data sources used are not listed",
+        "VAL-STR-10": "fewer than two advisory recommendations",
+        "VAL-NUM-03": "a percentage could not be matched to the source data{vals}",
+        "VAL-NUM-07": "a table figure is not mentioned in the text{vals}",
+        "VAL-PRH-03": "cites an outside source with 'according to'",
+        "_other": "validator note: {detail}",
+    },
+    "id": {
+        "VAL-STR-03": "format id section tidak sesuai",
+        "VAL-STR-04": "ada paragraf yang kosong",
+        "VAL-STR-09": "sumber data yang dipakai tidak dicantumkan",
+        "VAL-STR-10": "rekomendasi advisory kurang dari dua",
+        "VAL-NUM-03": "ada persentase yang tidak dapat dicocokkan dengan data sumber{vals}",
+        "VAL-NUM-07": "ada angka tabel yang tidak disebut di teks{vals}",
+        "VAL-PRH-03": "mengutip sumber luar dengan 'according to'",
+        "_other": "catatan validator: {detail}",
+    },
+}
+
+# Section parts named in VAL-STR-02 / VAL-STR-05, in reader terms
+PART_TEXT = {
+    "en": {"section_id": "section id", "title": "title", "paragraphs": "body text", "tables": "data tables", "key_metrics": "key metrics",
+           "footnotes": "footnotes", "framework_references": "framework references", "data_sources_used": "data sources"},
+    "id": {"section_id": "id section", "title": "judul", "paragraphs": "isi teks", "tables": "tabel data", "key_metrics": "key metrics",
+           "footnotes": "catatan kaki", "framework_references": "referensi framework", "data_sources_used": "sumber data"},
 }
 
 
@@ -104,10 +153,14 @@ def assess(section_data: dict[str, Any] | None) -> dict[str, Any]:
     outcome = val.get("validation_outcome")
     status = section_data.get("status")
     rules: list[str] = []
+    errors: list[dict[str, str]] = []
     for e in val.get("errors") or []:
         r = str(e.get("rule", ""))
         if r and r not in rules:
             rules.append(r)
+        if r:
+            errors.append({"rule": r, "detail": str(e.get("detail") or "")})
+    warnings = [{"rule": str(w.get("rule", "")), "detail": str(w.get("detail") or "")} for w in val.get("warnings") or [] if w.get("rule")]
     values = [f.get("value") for f in ((val.get("numeric_results") or {}).get("failures") or []) if f.get("value") is not None]
     if outcome in BAD or (status == "INCLUDED_WITH_WARNINGS" and not outcome):
         state = "review"
@@ -115,14 +168,50 @@ def assess(section_data: dict[str, Any] | None) -> dict[str, Any]:
         state = "warn"
     else:
         state = "ok"
-    return {"state": state, "rules": rules, "values": values}
+    return {"state": state, "rules": rules, "errors": errors, "warnings": warnings, "values": values}
 
 
-def reasons(lang: str, rules: list[str]) -> list[str]:
+_PARTS_RE = re.compile(r"'([a-z_]+)'")
+_VALS_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?%?")
+
+
+def _parts(lang: str, detail: str) -> str:
+    names = PART_TEXT[lang_of(lang)]
+    found = [names.get(k, k.replace("_", " ")) for k in _PARTS_RE.findall(detail or "")]
+    return ", ".join(dict.fromkeys(found)) or ("unknown" if lang_of(lang) == "en" else "tidak diketahui")
+
+
+def reasons(lang: str, rules: list[str], errors: list[dict[str, str]] | None = None) -> list[str]:
+    """Plain-language reason per failed rule. With the validator's error details, structure problems name what is missing."""
     table = RULE_TEXT[lang_of(lang)]
+    detail = {e["rule"]: e.get("detail", "") for e in (errors or [])}
+    missing = set(_PARTS_RE.findall(detail.get("VAL-STR-02", "")))
+    # "required parts are missing: key metrics" already says what VAL-STR-08 / VAL-STR-06 would repeat
+    covered = {"VAL-STR-08"} if "key_metrics" in missing else set()
+    covered |= {"VAL-STR-06"} if "tables" in missing else set()
     out: list[str] = []
     for r in rules:
+        if r in covered:
+            continue
         text = table.get(r) or (table["VAL-STR"] if r.startswith("VAL-STR") else r)
+        if "{parts}" in text:
+            text = text.format(parts=_parts(lang, detail.get(r, ""))) if r in detail else table["VAL-STR"]
+        if text not in out:
+            out.append(text)
+    return out
+
+
+def notes(lang: str, warnings: list[dict[str, str]] | None) -> list[str]:
+    """The notes behind 'Passed with notes' (validator warnings), with the figure concerned where there is one."""
+    table = WARN_TEXT[lang_of(lang)]
+    out: list[str] = []
+    for w in warnings or []:
+        r, d = w.get("rule", ""), w.get("detail", "")
+        if r in table:
+            vals = _VALS_RE.findall(d) if r in ("VAL-NUM-03", "VAL-NUM-07") else []
+            text = table[r].format(vals=f" ({vals[0]})" if vals else "")
+        else:
+            text = table["_other"].format(detail=d[:120] or r)
         if text not in out:
             out.append(text)
     return out

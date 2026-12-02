@@ -142,6 +142,8 @@ Rows: Scope 1&2, Scope 3/Financed, Intensity, Reduction Targets, Transition Plan
     {"headers": [...], "rows": [...], "caption": "Framework Compliance Status", "tier": 2}
   ],
   "charts": [...],  // 2-3 high-level overview charts
+  "key_metrics": [...],  // REQUIRED, non-empty: {"label", "value", "unit", "source_column"} per headline figure, value copied from DATA INPUT
+  "data_sources_used": [...],  // DATA INPUT fields used
   "top_recommendations": [...],  // 3-5 items
   "footnotes": [...],
   "framework_references": [...],

@@ -21,6 +21,13 @@ from __future__ import annotations
 from io import BytesIO
 from typing import Any, Callable
 
+try:
+    import display_numbers as dn
+except ImportError:  # pragma: no cover
+    from _shared import display_numbers as dn  # type: ignore
+
+_DECK_LANG = "en"
+
 # Brand palette (matches the platform's light theme)
 NAVY = (0x0B, 0x1F, 0x33)
 NAVY_2 = (0x13, 0x2C, 0x45)
@@ -91,14 +98,29 @@ def _n(v: Any) -> float | None:
 
 
 def _big(v: float | None, unit: str = "") -> str:
+    """Headline figure: 22.02M (English) / 22,02jt (Indonesian) from a million, otherwise 44,613 / 44.613."""
     if v is None:
         return "n/a"
-    a = abs(v)
-    if a >= 1e6:
-        return f"{v / 1e6:,.2f}M{unit}"
-    if a >= 1e4:
-        return f"{v / 1e3:,.1f}k{unit}"
-    return f"{v:,.2f}{unit}" if a < 1000 else f"{v:,.0f}{unit}"
+    return dn.compact(v, _DECK_LANG, short=True) + unit
+
+
+def _display_pass(prs: Any, language: str) -> None:
+    """Every number in the slide text in the report's display format (model text arrives unformatted). Runs once per deck."""
+    def runs(tf):
+        for para in tf.paragraphs:
+            for r in para.runs:
+                yield r
+    for slide in prs.slides:
+        for shape in slide.shapes:
+            frames = []
+            if getattr(shape, "has_text_frame", False) and shape.has_text_frame:
+                frames.append(shape.text_frame)
+            if getattr(shape, "has_table", False) and shape.has_table:
+                frames += [c.text_frame for row in shape.table.rows for c in row.cells]
+            for tf in frames:
+                for r in runs(tf):
+                    if r.text and any(ch.isdigit() for ch in r.text):
+                        r.text = dn.text(r.text, language)
 
 
 def _message(L, d, yoy, lang) -> str:
@@ -146,7 +168,9 @@ def build(data_input: dict[str, Any], sections: dict[str, dict[str, Any]], *, fr
     from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
     from pptx.util import Emu, Inches, Pt
 
-    L = T["id" if language == "id" else "en"]
+    global _DECK_LANG
+    _DECK_LANG = "id" if language == "id" else "en"
+    L = T[_DECK_LANG]
     gs = data_input.get("ghg_summary") or {}
     py = data_input.get("prior_year_summary") or {}
     d = (derived() if derived else data_input.get("derived_metrics")) or {}
@@ -421,4 +445,5 @@ def build(data_input: dict[str, Any], sections: dict[str, dict[str, Any]], *, fr
         text(s, x + Inches(0.45), y + Inches(0.1), Inches(3.4), Inches(0.3), str(title)[:44], 11, INK)
         text(s, x + Inches(3.75), y + Inches(0.1), Inches(1.95), Inches(0.3), word, 10, c, True, align=PP_ALIGN.RIGHT)
     text(s, Inches(0.7), H - Inches(1.25), Inches(11.9), Inches(0.6), L["status_note"], 10, MUTED, italic=True)
+    _display_pass(prs, _DECK_LANG)
     return prs

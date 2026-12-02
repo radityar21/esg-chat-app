@@ -4,7 +4,8 @@
 ### INSIGHT BOX (field: "insight_box")
 Generate a concise insight box:
 - "headline": 1 sentence — the "so what?" (max 15 words). Must reference peer comparison.
-  GOOD: "Scope 1 naik 2.36% sementara peers turun 8-12% — diesel over-reliance is gap driver"
+  GOOD: "Scope 1 rose 2.36% while peers cut 8-12%: diesel reliance drives the gap"
+  (Write the headline entirely in the report language; this example only shows the structure.)
   BAD: "Emissions have increased year over year"
 - "body": 2-3 sentences — why it matters + implication (max 50 words)
 - "severity": "info" | "warning" | "critical" | "positive"

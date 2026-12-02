@@ -478,6 +478,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
 ## ADDITIONAL INSTRUCTIONS
 {_load_insight_instructions(template_key)}
+{_summary_contract_block(template_key)}
 {_data_rules_block(metrics_json)}
 {_build_correction_block(correction)}
 {_language_block(language)}
@@ -602,8 +603,9 @@ Return ONLY valid JSON per the output contract.
 
 PATCH_SYSTEM = ("You correct fragments of an ESG report section that failed automated validation. Each fragment is JSON with a path and "
                 "a value (a string, or a small record such as a KPI card). Return ONLY a JSON object {\"fragments\": [{\"path\": [...], "
-                "\"value\": ...}]} with the same paths and corrected values of the same type. Keep the language, tone and length of each "
-                "fragment. Use ONLY numbers that appear in DATA INPUT, copied exactly; never calculate. If a figure is not in DATA INPUT, "
+                "\"value\": ...}]} with the same paths and corrected values of the same type. Keep the tone and length of each "
+                "fragment and write it in the REPORT LANGUAGE given below: if a fragment mixes languages, rewrite it fully in that "
+                "language. Use ONLY numbers that appear in DATA INPUT, copied exactly; never calculate. If a figure is not in DATA INPUT, "
                 "remove it from the sentence or say it is not yet captured. A negative year-over-year value is a decrease, a positive one an "
                 "increase. Third person only, no marketing language, no estimating words (approximately, roughly).")
 
@@ -636,7 +638,8 @@ def _repair_in_place(section_id: str, framework: str, reporting_year: int, execu
             return None
         forced = correction.get("model")
         model_id = _MODELS[forced]["id"] if _MODELS and forced in _MODELS else MODEL_ID
-        user = (f"## DATA INPUT\n{json.dumps(metrics)}\n\n## WHAT FAILED\n"
+        lang_name = "Bahasa Indonesia (formal)" if language == "id" else "English"
+        user = (f"## REPORT LANGUAGE\n{lang_name}\n\n## DATA INPUT\n{json.dumps(metrics)}\n\n## WHAT FAILED\n"
                 + "\n".join(f"- {i}" for i in (correction.get("instructions") or [])[:10])
                 + (f"\n- Figures not traceable to DATA INPUT: {', '.join(str(v) for v in values[:12])}" if values else "")
                 + f"\n\n## FRAGMENTS\n{json.dumps(frags, ensure_ascii=False)}\n\nReturn the corrected fragments as JSON.")
@@ -703,22 +706,38 @@ def _data_rules_block(metrics: dict) -> str:
             "Scope 3 Cat 15 alone is never the total. Use derived_metrics.total_location_based_tco2e only when labelled location-based.\n"
             "- Year-over-year changes come from derived_metrics.yoy_pct (one value per metric). ghg_summary.yoy_change_pct is the "
             "change of the TOTAL, not of intensity. Use derived_metrics.yoy_direction for the direction word: a negative value is a "
-            "decrease (turun), a positive value an increase (naik), also in KPI cards and insight boxes.\n"
+            "decrease, a positive value an increase, also in KPI cards and insight boxes.\n"
             "- Shares and totals beyond the top-10 lists come from derived_metrics.sectors, derived_metrics.facilities and derived_metrics.energy.\n"
             "- avg_pcaf_data_quality is on a scale of 1 (best) to 5 (lowest). Facility data_quality_score is a different 1-4 tier.\n"
             "- field_guide explains each field; follow it.\n"
             "- Keep the whole JSON compact (at most about 12 paragraphs, 4 tables and 4 charts) so it is never cut off.\n")
 
 
+def _summary_contract_block(template_key: str) -> str:
+    """The executive-summary instructions list their own JSON layout; the validator also needs the base-contract keys."""
+    if "summary" not in template_key:
+        return ""
+    return ("\n## REQUIRED KEYS (in addition to the layout above)\n"
+            "The JSON MUST also contain \"key_metrics\" (a non-empty list: the headline figures of the summary, each "
+            "{\"label\", \"value\", \"unit\", \"source_column\"} with the value copied from DATA INPUT as a number) and \"data_sources_used\" (the DATA INPUT "
+            "fields you used). Keep at least one table. A summary without key_metrics fails validation.\n")
+
+
 def _language_block(language: str) -> str:
     """Language of the narrative. Numbers keep the DATA INPUT format so the numeric validation still matches them."""
     if language != "id":
-        return ""
+        return ("\n## LANGUAGE\n"
+                "Write EVERYTHING in English: titles, paragraphs, insight headlines and bodies, KPI labels, table headers, "
+                "recommendations and footnotes. Do not use Indonesian words (for example naik, turun, sementara, didukung), even "
+                "if an example in these instructions mixes languages; examples show the structure only. Write numbers exactly as in "
+                "DATA INPUT (a period as the decimal separator, no thousands separators); the document applies the display format.\n")
     return ("\n## LANGUAGE\n"
             "Write every title, paragraph, table header and footnote in formal Bahasa Indonesia (the register used in OJK sustainability reports). "
             "Keep these in English: tCO2e, MWh, PCAF, GHG Protocol, Scope 1/2/3, framework names and paragraph references. "
             "Write numbers EXACTLY as in DATA INPUT: a period as the decimal separator and no thousands separators changes "
-            "(for example 12480.5, not 12.480,5). Use 'Bank' or 'institusi', never 'kami' (no first person).\n")
+            "(for example 12480.5, not 12.480,5); the document applies the Indonesian display format. Insight headlines, KPI "
+            "labels and recommendations are in Bahasa Indonesia too; examples in these instructions show the structure only. "
+            "Use 'Bank' or 'institusi', never 'kami' (no first person).\n")
 
 
 def _build_correction_block(correction: dict | None) -> str:

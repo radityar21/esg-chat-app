@@ -22,7 +22,7 @@ def test_section_generator_fallback_map_matches_the_catalog():
     sg = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(sg)
     assert {k: v.split("/", 1)[1] for k, v in sg.TEMPLATE_MAP.items()} == {k: s["file"] for k, s in C.SECTIONS.items()}
-    assert "Bahasa Indonesia" in sg._language_block("id") and sg._language_block("en") == ""
+    assert "Bahasa Indonesia" in sg._language_block("id") and "EVERYTHING in English" in sg._language_block("en")
 
 
 def test_every_framework_section_is_in_the_catalog():

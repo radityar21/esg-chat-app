@@ -22,7 +22,10 @@ SFN_STEPS: dict[str, list[dict[str, Any]]] = {
         {"key": "validate", "label": "Validate the request", "states": ["ValidateInput", "CheckValidation"]},
         {"key": "etl", "label": "Refresh the GHG calculations (Scope 1, 2, 3 ETL)", "states": ["WaitForGlueJobs", "TriggerAggregation"]},
         {"key": "query", "label": "Read the metrics from the data lake", "states": ["QueryAthena"]},
-        {"key": "generate", "label": "Write and validate each section", "states": ["GenerateSections"], "map": "GenerateSections", "unit": "sections"},
+        # Counted from the Pass state that ends each iteration (the Map iteration events do not reliably carry the Map's name)
+        {"key": "generate", "label": "Write and validate each section", "states": ["GenerateSections"], "map": "GenerateSections", "unit": "sections",
+         "ok_state": ["AccumulateSection", "AccumulateWithWarning", "AccumulateAfterFailureRetry"], "failed_state": ["SectionPermanentlyFailed"],
+         "warn_state": ["AccumulateWithWarning", "AccumulateAfterFailureRetry"], "done_word": "written", "warn_word": "flagged by validation"},
         {"key": "filter", "label": "Select the sections for the document", "states": ["FilterSections"]},
         {"key": "assemble", "label": "Assemble the document", "states": ["AssembleDocument", "NotifyCompletion"]},
     ],
@@ -51,6 +54,12 @@ def _history(sfn: Any, arn: str) -> list[dict[str, Any]]:
         if not r.get("nextToken") or len(events) > 5000:
             return events
         kw["nextToken"] = r["nextToken"]
+
+
+def _count(counts: dict[str, int], names: Any) -> int:
+    if not names:
+        return 0
+    return sum(counts.get(n, 0) for n in ([names] if isinstance(names, str) else names))
 
 
 def sfn_steps(pipeline: str, events: list[dict[str, Any]], sfn_status: str) -> list[dict[str, Any]]:
@@ -99,8 +108,11 @@ def sfn_steps(pipeline: str, events: list[dict[str, Any]], sfn_status: str) -> l
             total = map_len.get(m)
             done = map_done.get(m, 0)
             if spec.get("ok_state"):  # per-item outcome is recorded by Pass states inside the iteration
-                ok, bad = counts.get(spec["ok_state"], 0), counts.get(spec["failed_state"], 0)
-                step["detail"] = f"{ok + bad}/{total or '?'} {spec['unit']} processed" + (f" · {bad} failed" if bad else "")
+                ok, bad, warn = _count(counts, spec["ok_state"]), _count(counts, spec["failed_state"]), _count(counts, spec.get("warn_state"))
+                ok = max(ok, done - bad)  # older histories / fixtures that only have the Map iteration events
+                step["detail"] = (f"{ok + bad}/{total or '?'} {spec['unit']} {spec.get('done_word', 'processed')}"
+                                  + (f" · {warn} {spec.get('warn_word')}" if warn and spec.get("warn_word") else "")
+                                  + (f" · {bad} failed" if bad else ""))
                 if status == "done" and bad:
                     step["status"] = "warning"
             else:

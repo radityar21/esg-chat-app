@@ -190,6 +190,31 @@ try:
 except ImportError:  # pragma: no cover
     from _shared import review_notes as rv  # type: ignore
 try:
+    import display_numbers as dn
+except ImportError:  # pragma: no cover
+    from _shared import display_numbers as dn  # type: ignore
+
+# Fixed document labels in the report language (the section text itself comes from the model in that language)
+_LABELS_ID = {
+    "Environmental Performance": "Kinerja Lingkungan", "Social Performance": "Kinerja Sosial", "Governance & Strategy": "Tata Kelola & Strategi",
+    "GHG Emissions Disclosures": "Pengungkapan Emisi GRK", "Social Disclosures": "Pengungkapan Sosial",
+    "Climate-Related Metrics": "Metrik Terkait Iklim", "Governance & Transition Plan": "Tata Kelola & Rencana Transisi",
+    "ESRS E1 Climate Change Disclosures": "Pengungkapan ESRS E1 Perubahan Iklim", "Executive Summary": "Ringkasan Eksekutif",
+    "Strategic Brief": "Ringkasan Strategis", "Detailed Performance Summary": "Ringkasan Kinerja Rinci",
+    "Top Strategic Recommendations": "Rekomendasi Strategis Utama", "Framework references": "Referensi framework",
+    "KEY INSIGHT": "INSIGHT UTAMA", "DIAGNOSTIC ANALYSIS": "ANALISIS DIAGNOSTIK", "Root Causes:": "Akar masalah:",
+    "Risk Implications:": "Implikasi risiko:", "Priority Actions": "Aksi Prioritas", "Expected": "Dampak yang diharapkan",
+    "Figure": "Gambar", "Table": "Tabel", "Source": "Sumber", "Page ": "Halaman ", "ESG Report": "Laporan ESG",
+}
+_LABELS_EN = {  # OJK layout headings are written in Indonesian; an English report shows them in English
+    "Tata Kelola Keberlanjutan": "Sustainability Governance", "Pengungkapan Emisi GRK": "GHG Emissions Disclosures",
+    "Kinerja Sosial": "Social Performance",
+}
+
+
+def _L(text: str) -> str:  # noqa: N802 - short on purpose, used inline in many add_run calls
+    return (_LABELS_ID if _LANG == "id" else _LABELS_EN).get(text, text)
+try:
     import report_catalog as _catalog
 except ImportError:  # pragma: no cover
     try:
@@ -249,7 +274,7 @@ def _add_review_callout(doc: Document, section_data: dict) -> None:
     if a["state"] != "review":
         return
     lines = [rv.t(_LANG, "box_intro")]
-    rs = rv.reasons(_LANG, a.get("rules") or [])
+    rs = rv.reasons(_LANG, a.get("rules") or [], a.get("errors"))
     if rs:
         lines.append("• " + "; ".join(rs) + ".")
     if a.get("values"):
@@ -279,7 +304,12 @@ def _add_review_appendix(doc: Document, sections: list[dict]) -> None:
         content = _load_section_content(sd) or {}
         a = rv.assess(sd)
         status = {"ok": rv.t(_LANG, "st_ok"), "warn": rv.t(_LANG, "st_warn"), "review": rv.t(_LANG, "st_review")}[a["state"]]
-        detail = "; ".join(rv.reasons(_LANG, a.get("rules") or [])) if a["state"] == "review" else rv.t(_LANG, "none")
+        if a["state"] == "review":
+            detail = "; ".join(rv.reasons(_LANG, a.get("rules") or [], a.get("errors")))
+        elif a["state"] == "warn":  # "Passed with notes": show the notes themselves
+            detail = "; ".join(rv.notes(_LANG, a.get("warnings"))) or rv.t(_LANG, "warn_repaired")
+        else:
+            detail = rv.t(_LANG, "none")
         if a["state"] == "review" and a.get("values"):
             detail += f" ({rv.fmt_values(a['values'], 5)})"
         tried, stopped = rv.repair_line(_LANG, _note_for(sd))
@@ -554,7 +584,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         footer = section.footer
         f_para = footer.paragraphs[0] if footer.paragraphs else footer.add_paragraph()
         f_para.alignment = WD_ALIGN_PARAGRAPH.LEFT
-        run_l = f_para.add_run(f"ESG Report {framework} {reporting_year}")
+        run_l = f_para.add_run(f"{_L('ESG Report')} {framework} {reporting_year}")
         run_l.font.name = STYLE["font_body"]
         run_l.font.size = Pt(STYLE["font_size_header_footer"])
         run_l.font.color.rgb = COLORS["footer"]
@@ -580,7 +610,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             if structure_item["type"] == "heading1":
                 if sections_assembled > 0:
                     _page_break(doc)
-                heading = doc.add_heading(structure_item["text"], level=1)
+                heading = doc.add_heading(_L(structure_item["text"]), level=1)
                 _style_heading(heading, level=1)
             elif structure_item["type"] == "section":
                 for sec_id in structure_item["ids"]:
@@ -613,7 +643,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             for structure_item in legacy_structure:
                 if structure_item["type"] == "heading1":
                     _page_break(doc)
-                    heading = doc.add_heading(structure_item["text"], level=1)
+                    heading = doc.add_heading(_L(structure_item["text"]), level=1)
                     _style_heading(heading, level=1)
                 elif structure_item["type"] == "sections":
                     for sec_id in structure_item["ids"]:
@@ -740,6 +770,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
     Returns: 1 (sections_assembled count)
     """
     global _figure_counter, _table_counter
+    content = dn.content(content, _LANG)
 
     paragraphs = content.get("paragraphs", [])
     tables = content.get("tables", [])
@@ -753,7 +784,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
             break
 
     # === TIER 0: Visual Dashboard (full-page infographic) ===
-    heading = doc.add_heading("Executive Summary", level=1)
+    heading = doc.add_heading(_L("Executive Summary"), level=1)
     _style_heading(heading, level=1)
     _add_review_callout(doc, section_data)
 
@@ -763,7 +794,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
             _page_break(doc)
 
     # === TIER 1: Strategic Narrative ===
-    sub_h = doc.add_heading("Strategic Brief", level=2)
+    sub_h = doc.add_heading(_L("Strategic Brief"), level=2)
     _style_heading(sub_h, level=2)
 
     # KPI highlights (top of Tier 1): computed from DATA INPUT so every framework shows the same headline figures
@@ -827,7 +858,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
         _page_break(doc)
 
         # === TIER 2: Detailed Performance Summary ===
-        sub_h2 = doc.add_heading("Detailed Performance Summary", level=2)
+        sub_h2 = doc.add_heading(_L("Detailed Performance Summary"), level=2)
         _style_heading(sub_h2, level=2)
 
         # Tier 2 paragraphs (after TIER_BREAK)
@@ -848,7 +879,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
     if top_recs:
         doc.add_paragraph()
         p_header = doc.add_paragraph()
-        run = p_header.add_run("Top Strategic Recommendations")
+        run = p_header.add_run(_L("Top Strategic Recommendations"))
         run.font.bold = True
         run.font.size = Pt(STYLE["font_size_h3"])
         run.font.color.rgb = COLORS["secondary"]
@@ -858,7 +889,7 @@ def _render_executive_summary_2tier(doc: Document, content: dict, section_data: 
     # Framework references
     fw_refs = content.get("framework_references", [])
     if fw_refs:
-        ref_text = "Framework references: " + "; ".join(fw_refs)
+        ref_text = _L("Framework references") + ": " + "; ".join(fw_refs)
         p = doc.add_paragraph()
         run = p.add_run(ref_text)
         run.font.size = Pt(STYLE["font_size_framework_ref"])
@@ -952,7 +983,7 @@ def _render_exec_infographic(doc: Document, content: dict) -> bool:
         ax.add_patch(accent)
 
         # Value (large, bold)
-        value_str = str(kpi.get("value", ""))
+        value_str = dn.compact(kpi.get("value", ""), _LANG)
         ax.text(0.5, 0.55, value_str, fontsize=22, fontweight='bold',
                 ha='center', va='center', color='white')
 
@@ -968,7 +999,7 @@ def _render_exec_infographic(doc: Document, content: dict) -> bool:
         # Trend badge (top right)
         if kpi.get("trend_value"):
             trend_color = '#FF5252' if kpi.get("trend") in ("up", "warning") else '#69F0AE'
-            ax.text(0.85, 0.90, kpi["trend_value"], fontsize=9,
+            ax.text(0.85, 0.90, dn.text(kpi["trend_value"], _LANG), fontsize=9,
                     fontweight='bold', ha='center', va='center', color=trend_color,
                     bbox=dict(boxstyle='round,pad=0.2', facecolor='white', alpha=0.2, edgecolor='none'))
 
@@ -1178,6 +1209,7 @@ def _load_section_content(section_data: dict) -> dict | None:
 def _render_section_content(doc: Document, content: dict, section_data: dict) -> None:
     """Render full section content with insight layer, charts, markdown parsing."""
     global _figure_counter, _table_counter
+    content = dn.content(content, _LANG)  # display format for numbers in the text (validation already ran on the raw text)
 
     # KPI Highlights
     kpi_highlights = content.get("kpi_highlights", [])
@@ -1235,7 +1267,7 @@ def _render_section_content(doc: Document, content: dict, section_data: dict) ->
     if top_recs:
         doc.add_paragraph()
         p_header = doc.add_paragraph()
-        run = p_header.add_run("Top Strategic Recommendations")
+        run = p_header.add_run(_L("Top Strategic Recommendations"))
         run.font.bold = True
         run.font.size = Pt(STYLE["font_size_h3"])
         run.font.color.rgb = COLORS["secondary"]
@@ -1245,7 +1277,7 @@ def _render_section_content(doc: Document, content: dict, section_data: dict) ->
     # Framework references
     fw_refs = content.get("framework_references", [])
     if fw_refs:
-        ref_text = "Framework references: " + "; ".join(fw_refs)
+        ref_text = _L("Framework references") + ": " + "; ".join(fw_refs)
         p = doc.add_paragraph()
         run = p.add_run(ref_text)
         run.font.size = Pt(STYLE["font_size_framework_ref"])
@@ -1355,7 +1387,7 @@ def _add_chart(doc: Document, chart_config: dict) -> None:
         _figure_counter += 1
         cap = doc.add_paragraph()
         cap.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run = cap.add_run(f"Figure {_figure_counter}: {title}")
+        run = cap.add_run(f"{_L('Figure')} {_figure_counter}: {title}")
         run.font.size = Pt(9)
         run.font.italic = True
         run.font.color.rgb = RGBColor(0x66, 0x66, 0x66)
@@ -1594,7 +1626,7 @@ def _add_kpi_highlights(doc: Document, kpis: list[dict]) -> None:
         _set_cell_shading(cell, "F2F6FA")
         p = cell.paragraphs[0]
         p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run = p.add_run(str(kpi.get("value", "")))
+        run = p.add_run(dn.compact(kpi.get("value", ""), _LANG))
         run.font.size = Pt(18)
         run.font.bold = True
         run.font.color.rgb = COLORS["primary"]
@@ -1605,7 +1637,7 @@ def _add_kpi_highlights(doc: Document, kpis: list[dict]) -> None:
         if kpi.get("trend_value"):
             trend = kpi.get("trend", "")
             color = COLORS["negative"] if trend in ("up", "warning") else COLORS["positive"]
-            run_trend = p.add_run(f"\n{kpi['trend_value']}")
+            run_trend = p.add_run(f"\n{dn.text(kpi['trend_value'], _LANG)}")
             run_trend.font.size = Pt(10)
             run_trend.font.bold = True
             run_trend.font.color.rgb = color
@@ -1615,7 +1647,7 @@ def _add_kpi_highlights(doc: Document, kpis: list[dict]) -> None:
         _set_cell_shading(label_cell, "F2F6FA")
         lp = label_cell.paragraphs[0]
         lp.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        run_label = lp.add_run(kpi.get("label", ""))
+        run_label = lp.add_run(dn.text(kpi.get("label", ""), _LANG))
         run_label.font.size = Pt(8)
         run_label.font.color.rgb = COLORS["neutral"]
 
@@ -1638,7 +1670,7 @@ def _add_insight_box(doc: Document, insight: dict | str) -> None:
     _set_cell_shading(cell, bg_map.get(severity, "FFF8E1"))
 
     p = cell.paragraphs[0]
-    run_header = p.add_run(f"{icon_map.get(severity, '⚠️')} KEY INSIGHT")
+    run_header = p.add_run(f"{icon_map.get(severity, '⚠️')} {_L('KEY INSIGHT')}")
     run_header.font.size = Pt(9)
     run_header.font.bold = True
     run_header.font.color.rgb = COLORS["highlight"]
@@ -1664,7 +1696,7 @@ def _add_diagnostic_box(doc: Document, text: str, root_causes: list = None, risk
     _set_cell_shading(cell, "F2F6FA")
 
     p = cell.paragraphs[0]
-    run_header = p.add_run("📊 DIAGNOSTIC ANALYSIS")
+    run_header = p.add_run(f"📊 {_L('DIAGNOSTIC ANALYSIS')}")
     run_header.font.size = Pt(9)
     run_header.font.bold = True
     run_header.font.color.rgb = COLORS["primary"]
@@ -1675,7 +1707,7 @@ def _add_diagnostic_box(doc: Document, text: str, root_causes: list = None, risk
 
     if root_causes:
         p_rc = cell.add_paragraph()
-        run_rc = p_rc.add_run("Root Causes:")
+        run_rc = p_rc.add_run(_L("Root Causes:"))
         run_rc.font.bold = True
         run_rc.font.size = Pt(10)
         for cause in root_causes:
@@ -1685,7 +1717,7 @@ def _add_diagnostic_box(doc: Document, text: str, root_causes: list = None, risk
 
     if risk_implications:
         p_ri = cell.add_paragraph()
-        run_ri = p_ri.add_run("Risk Implications:")
+        run_ri = p_ri.add_run(_L("Risk Implications:"))
         run_ri.font.bold = True
         run_ri.font.size = Pt(10)
         for risk in risk_implications:
@@ -1702,7 +1734,7 @@ def _add_priority_actions(doc: Document, actions: list[dict]) -> None:
         return
     doc.add_paragraph()
     p_header = doc.add_paragraph()
-    run = p_header.add_run("⚡ Priority Actions")
+    run = p_header.add_run(f"⚡ {_L('Priority Actions')}")
     run.font.bold = True
     run.font.size = Pt(STYLE["font_size_h3"])
     run.font.color.rgb = COLORS["positive"]
@@ -1717,7 +1749,7 @@ def _add_priority_actions(doc: Document, actions: list[dict]) -> None:
             run_tl = p.add_run(f" ({action['timeline']})")
             run_tl.font.size = Pt(STYLE["font_size_body"])
         if action.get("expected_impact"):
-            p2 = doc.add_paragraph(f"    → Expected: {action['expected_impact']}")
+            p2 = doc.add_paragraph(f"    → {_L('Expected')}: {action['expected_impact']}")
             _apply_paragraph_format(p2)
         if action.get("peer_reference"):
             p3 = doc.add_paragraph(f"    → Ref: {action['peer_reference']}")
@@ -1744,7 +1776,7 @@ def _add_esg_table(doc: Document, table_data: dict[str, Any]) -> None:
     if caption:
         _table_counter += 1
         cap_p = doc.add_paragraph()
-        run = cap_p.add_run(f"Table {_table_counter}: {caption}")
+        run = cap_p.add_run(f"{_L('Table')} {_table_counter}: {caption}")
         run.font.bold = True
         run.font.size = Pt(10)
         run.font.name = STYLE["font_body"]
@@ -1770,7 +1802,7 @@ def _add_esg_table(doc: Document, table_data: dict[str, Any]) -> None:
                 break
             cell = table.rows[row_idx + 1].cells[col_idx]
             str_val = str(cell_value) if cell_value is not None else ""
-            cell.text = str_val
+            cell.text = dn.cell(cell_value, _LANG)
             para = cell.paragraphs[0]
             if _is_numeric(str_val):
                 para.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -1782,7 +1814,7 @@ def _add_esg_table(doc: Document, table_data: dict[str, Any]) -> None:
 
     if source_note:
         note_p = doc.add_paragraph()
-        run = note_p.add_run(f"Source: {source_note}")
+        run = note_p.add_run(f"{_L('Source')}: {dn.text(source_note, _LANG)}")
         run.font.size = Pt(8)
         run.font.italic = True
         run.font.name = STYLE["font_body"]
@@ -2465,7 +2497,7 @@ def _add_horizontal_rule(doc: Document) -> None:
 
 def _add_page_number_field(paragraph) -> None:
     """Add Page X of Y field."""
-    run = paragraph.add_run("Page ")
+    run = paragraph.add_run(_L("Page "))
     run.font.size = Pt(STYLE["font_size_header_footer"])
     run.font.color.rgb = COLORS["footer"]
 
