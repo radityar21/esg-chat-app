@@ -209,16 +209,8 @@ def build_agent(service: ToolService, model_id: str | None = None, session_manag
         return json.dumps(service.start("data_sync", reporting_year, tables=tables, run_etl=run_etl), default=str)
 
     @tool
-    def inspect_source_database(table: str = "", reporting_year: int = 0, preview_rows: int = 0) -> str:
-        """Look at the source database (read-only): tables, row counts per year, or a few rows of one table.
-
-        Args:
-            table: A table name for a preview. Empty lists all tables.
-            reporting_year: Year of the preview rows.
-            preview_rows: Number of rows to preview (max 20). 0 lists tables only.
-        """
-        if table and preview_rows and reporting_year:
-            return json.dumps(service.data_tool("source_preview", table=table, year=reporting_year, limit=preview_rows), default=str)
+    def inspect_source_database() -> str:
+        """Source table names and row counts per year (read-only). Source rows are never shown to the model (data boundary)."""
         return json.dumps(service.data_tool("source_tables"), default=str)
 
     @tool

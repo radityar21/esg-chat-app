@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { ThemeProvider } from './ThemeContext'
-import Sidebar, { NAV } from './components/Sidebar'
+import Sidebar, { NAV, sectionOf } from './components/Sidebar'
+import { LanguageProvider, useI18n } from './i18n'
 import Home from './pages/Home'
 import Compliance from './pages/Compliance'
 import Frameworks from './pages/Frameworks'
@@ -62,17 +63,42 @@ function AppContent() {
         <div className="absolute top-1/3 left-1/2 w-[34rem] h-[34rem] bg-accent-purple/[0.04] rounded-full blur-3xl" />
       </div>
       <Sidebar active={page} onNavigate={setPage} />
-      <main key={page} className="flex-1 overflow-hidden flex flex-col relative z-10">{pages[page]}</main>
+      <main className="flex-1 overflow-hidden flex flex-col relative z-10">
+        <SectionTabs page={page} onNavigate={setPage} />
+        <div key={page} className="flex-1 overflow-hidden flex flex-col">{pages[page]}</div>
+      </main>
+    </div>
+  )
+}
+
+// Pages of the current section as tabs (only when the section has more than one page)
+function SectionTabs({ page, onNavigate }) {
+  const { t } = useI18n()
+  const s = sectionOf(page)
+  if (!s || s.pages.length < 2) return null
+  return (
+    <div role="tablist" aria-label={t('nav.sectionPages', { section: t(s.labelKey) })} className="section-tabs shrink-0 flex gap-1 px-10 pt-4 border-b border-white/[0.07]">
+      {s.pages.map((p) => {
+        const on = p.id === page
+        return (
+          <button key={p.id} role="tab" aria-selected={on} onClick={() => onNavigate(p.id)}
+            className={`-mb-px px-4 py-2.5 text-[13px] border-b-2 transition-colors ${on ? 'border-accent-teal text-white font-medium' : 'border-transparent text-white/60 hover:text-white'}`}>
+            {t(p.labelKey)}
+          </button>
+        )
+      })}
     </div>
   )
 }
 
 export default function App() {
   return (
+    <LanguageProvider>
     <ThemeProvider>
       <AuthGate>
         <AppContent />
       </AuthGate>
     </ThemeProvider>
+    </LanguageProvider>
   )
 }

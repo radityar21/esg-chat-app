@@ -156,7 +156,7 @@ LIMIT 10
 """
 
 # Query 5: HR Metrics for Social (S) section — current + prior year
-# Source: esg_raw.hr_metrics (not aggregated — raw table, no Glue ETL needed)
+# Source: esg_aggregated.hr_metrics_annual (written by the aggregation job). The report path never reads the raw zone.
 # Pre-computes: hiring_rate_pct, female_headcount, male_headcount
 QUERY_HR_METRICS: str = """
 SELECT
@@ -171,7 +171,7 @@ SELECT
     ROUND(CAST(new_hire_count AS DOUBLE) / CAST(fte_total AS DOUBLE) * 100, 2) AS hiring_rate_pct,
     CAST(ROUND(CAST(fte_total AS DOUBLE) * (fte_female_pct / 100.0)) AS INTEGER) AS female_headcount,
     CAST(ROUND(CAST(fte_total AS DOUBLE) * (1.0 - fte_female_pct / 100.0)) AS INTEGER) AS male_headcount
-FROM esg_raw.hr_metrics
+FROM esg_aggregated.hr_metrics_annual
 WHERE reporting_year IN (?, ?)
 ORDER BY reporting_year DESC
 """
@@ -321,6 +321,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     )
 
     response = {
+        "source_database": ATHENA_DATABASE,  # provenance checked by section_gen (LLM data boundary)
+        "source_zone": "aggregated",
         "ghg_summary": ghg_summary,
         "pcaf_sectors": pcaf_sectors,
         "prior_year_summary": prior_year_summary,

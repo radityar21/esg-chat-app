@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useI18n } from '../i18n'
 
 export const C = {
   blue: '#4f8cf7',
@@ -58,13 +59,14 @@ export function CountUp({ value, decimals = 0, prefix = '', suffix = '', ms }) {
 }
 
 export function Panel({ title, subtitle, right, children, className = '', pad = true }) {
+  const { tr } = useI18n()
   return (
     <section className={`panel ${className}`}>
       {(title || right) && (
         <header className="flex items-start justify-between gap-4 px-6 pt-5 pb-3">
           <div>
-            {title && <h3 className="text-[15px] font-semibold text-white tracking-tight">{title}</h3>}
-            {subtitle && <p className="text-xs text-white/45 mt-0.5">{subtitle}</p>}
+            {title && <h3 className="text-[15px] font-semibold text-white tracking-tight">{tr(title)}</h3>}
+            {subtitle && <p className="text-xs text-white/45 mt-0.5">{tr(subtitle)}</p>}
           </div>
           {right}
         </header>
@@ -92,18 +94,19 @@ export function Pill({ tone = 'slate', children, className = '' }) {
 }
 
 export function Stat({ icon: Icon, label, value, decimals = 0, prefix, suffix, sub, tone = 'blue' }) {
+  const { tr } = useI18n()
   const col = { blue: 'text-accent-blue', teal: 'text-accent-teal', purple: 'text-accent-purple', amber: 'text-esg-amber', red: 'text-esg-red' }[tone]
   return (
     <div className="panel p-5 relative overflow-hidden group">
-      <div className={`absolute -right-6 -top-6 w-24 h-24 rounded-full blur-2xl opacity-20 ${col.replace('text', 'bg')}`} />
+      <div className={`stat-blob absolute -right-6 -top-6 w-24 h-24 rounded-full blur-2xl opacity-20 ${col.replace('text', 'bg')}`} />
       <div className="flex items-center gap-2 mb-3">
         {Icon && <Icon size={16} className={col} />}
-        <span className="eyebrow">{label}</span>
+        <span className="eyebrow">{tr(label)}</span>
       </div>
       <div className="text-3xl font-display font-bold text-white tracking-tight">
         <CountUp value={value} decimals={decimals} prefix={prefix} suffix={suffix} />
       </div>
-      {sub && <div className="text-xs text-white/45 mt-1.5">{sub}</div>}
+      {sub && <div className="text-xs text-white/45 mt-1.5">{tr(sub)}</div>}
     </div>
   )
 }
@@ -137,15 +140,16 @@ export function Gauge({ value, size = 220, label = 'Readiness', sublabel }) {
 }
 
 export function PageHeader({ eyebrow, title, desc, image = '/img/forest-aerial-2.jpg', children, pos = 'center', badge }) {
+  const { tr } = useI18n()
   return (
     <div className="relative rounded-3xl overflow-hidden mb-8 border border-white/[0.07]">
       <img src={image} alt="" className="page-hero-img absolute inset-0 w-full h-full object-cover opacity-50" style={{ objectPosition: pos }} />
       <div className="page-hero-veil absolute inset-0 bg-gradient-to-r from-dark-900 via-dark-900/85 to-dark-900/30" />
       <div className="relative px-9 py-9 flex items-end justify-between gap-6">
         <div className="max-w-2xl">
-          <div className="flex items-center gap-3 mb-2"><div className="eyebrow text-accent-teal">{eyebrow}</div>{badge}</div>
-          <h1 className="text-[34px] leading-tight font-display font-bold text-white tracking-tight">{title}</h1>
-          {desc && <p className="text-sm text-white/60 mt-2.5 leading-relaxed">{desc}</p>}
+          <div className="flex items-center gap-3 mb-2"><div className="eyebrow text-accent-teal">{tr(eyebrow)}</div>{badge}</div>
+          <h1 className="text-[34px] leading-tight font-display font-bold text-white tracking-tight">{tr(title)}</h1>
+          {desc && <p className="text-sm text-white/60 mt-2.5 leading-relaxed">{tr(desc)}</p>}
         </div>
         {children}
       </div>
@@ -154,8 +158,9 @@ export function PageHeader({ eyebrow, title, desc, image = '/img/forest-aerial-2
 }
 
 export function Button({ children, onClick, icon: Icon, variant = 'primary', disabled, className = '' }) {
+  const { tr } = useI18n()
   const styles = {
-    primary: 'bg-gradient-to-r from-accent-blue to-accent-teal text-ink font-semibold shadow-neon-blue hover:brightness-110',
+    primary: 'btn-primary bg-gradient-to-r from-accent-blue to-accent-teal text-ink font-semibold shadow-neon-blue hover:brightness-110',
     ghost: 'bg-white/[0.05] text-white/80 border border-white/10 hover:bg-white/10',
     danger: 'bg-esg-red/15 text-esg-red border border-esg-red/30 hover:bg-esg-red/25',
   }[variant]
@@ -166,7 +171,7 @@ export function Button({ children, onClick, icon: Icon, variant = 'primary', dis
       className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm whitespace-nowrap transition-all disabled:opacity-40 disabled:cursor-not-allowed ${styles} ${className}`}
     >
       {Icon && <Icon size={15} />}
-      {children}
+      {tr(children)}
     </button>
   )
 }
@@ -185,15 +190,16 @@ export function Slider({ label, value, onChange, min, max, step = 1, unit = '', 
 }
 
 export function Tabs({ tabs, value, onChange }) {
+  const { tr } = useI18n()
   return (
     <div className="inline-flex p-1 rounded-xl bg-white/[0.04] border border-white/[0.07]">
       {tabs.map((t) => (
         <button
           key={t.id}
           onClick={() => onChange(t.id)}
-          className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-all ${value === t.id ? 'bg-accent-blue/20 text-white shadow-sm' : 'text-white/50 hover:text-white/80'}`}
+          className={`px-4 py-1.5 rounded-lg text-xs font-medium transition-all ${value === t.id ? 'tab-on bg-accent-blue/20 text-white shadow-sm' : 'text-white/50 hover:text-white/80'}`}
         >
-          {t.label}
+          {tr(t.label)}
         </button>
       ))}
     </div>

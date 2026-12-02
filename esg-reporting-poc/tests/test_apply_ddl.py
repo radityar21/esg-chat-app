@@ -18,5 +18,5 @@ def test_escaped_quotes_and_bom():
 
 def test_repo_ddl_splits_into_complete_statements():
     stmts = [s for f in m.FILES for s in m.statements((ROOT / "sql" / "ddl" / f).read_text(encoding="utf-8"))]
-    assert len(stmts) == 22  # 3 databases + 16 tables + 3 views (effective activity, effective metrics, ledger)
+    assert len(stmts) == 23  # 3 databases + 17 tables (incl. hr_metrics_annual) + 3 views (effective activity, effective metrics, ledger)
     assert all(s.upper().startswith("CREATE") and s.count("'") % 2 == 0 for s in stmts)

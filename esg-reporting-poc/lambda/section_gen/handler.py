@@ -70,6 +70,11 @@ except ImportError:  # pragma: no cover
     _record_usage = None
     _catalog = None
 
+try:
+    from data_boundary import assert_llm_data_boundary as _assert_llm_data_boundary
+except ImportError:  # pragma: no cover - the deployment package must include the shared guard
+    _assert_llm_data_boundary = None
+
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
@@ -363,6 +368,11 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     language: str = str(event.get("language") or (event.get("template_config") or {}).get("language") or "en").lower()
     if language not in ("en", "id"):
         language = "en"
+
+    # LLM data boundary (fail closed): only the aggregated zone may reach the model
+    if _assert_llm_data_boundary is None:
+        raise RuntimeError("LLM data-boundary guard is not packaged")
+    _assert_llm_data_boundary(str(metrics_json.get("source_database") or event.get("source_database") or "esg_aggregated"), metrics_json)
 
     # Defence in depth: nothing that looks like personal data may reach the model (UU PDP).
     pii_report: dict = {}

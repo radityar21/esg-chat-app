@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import uuid
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -16,6 +19,40 @@ except ImportError:  # pragma: no cover
     from _shared import model_routing as mr, pii_guard  # type: ignore
 
 MAX_PAYLOAD_CHARS = 200_000
+
+
+def build_pii_evidence(payload: Any, mode: str, actor: str, *, expected_values: list[str] | None = None,
+                       value_types: dict[str, str] | None = None) -> tuple[Any, dict[str, Any]]:
+    """Mask one synthetic control payload and return a persistence-safe manifest (counts and hashes, no values)."""
+    if mode not in ("tokenize", "redact"):
+        raise ValueError("mode must be 'tokenize' or 'redact'")
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    if len(canonical) > MAX_PAYLOAD_CHARS:
+        raise ValueError(f"payload larger than {MAX_PAYLOAD_CHARS} characters")
+    masked, findings = pii_guard.mask_payload(payload, mode)
+    masked_json = json.dumps(masked, ensure_ascii=False)
+    residual = [v for v in (expected_values or []) if v and v in masked_json]
+    try:
+        raw_guardrail = pii_guard.guardrail_check(canonical)
+    except Exception:  # noqa: BLE001 - a guardrail outage is recorded as a failed control, not a crash
+        raw_guardrail = {"enabled": True, "action": "ERROR"}
+    guardrail = {"enabled": bool(raw_guardrail.get("enabled")),
+                 "action": raw_guardrail.get("action") if raw_guardrail.get("enabled") else "not_configured"}
+    manifest = {
+        "run_id": str(uuid.uuid4()),
+        "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "actor": str(actor or "unknown")[:120],
+        "source": "synthetic-control-test",
+        "source_zone": "synthetic",
+        "mode": mode,
+        "input_sha256": hashlib.sha256(canonical.encode()).hexdigest(),
+        "detector_counts": dict(sorted(findings.items())),
+        "application_masking": "passed" if findings and not residual else "partial" if findings else "failed",
+        "residual_value_count": len(residual),
+        "residual_types": sorted({(value_types or {}).get(v, "UNKNOWN") for v in residual}),
+        "guardrail": guardrail,
+    }
+    return masked, manifest
 
 
 # ── PII masking ───────────────────────────────────────────────────────────────────────────────────

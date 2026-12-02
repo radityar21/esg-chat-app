@@ -6,6 +6,7 @@ HTTP routes (API Gateway HTTP API, payload v2, Cognito JWT authorizer on every r
     POST /compliance/attest   [admin]        POST /compliance/scan [admin]      GET  /ghg/inventory?year=
     GET  /portfolio?year=                    POST /scenario                     POST /governance/pii-mask
     GET  /governance/finops?days=            POST /agent/chat                   GET  /agent/chat/{job_id}
+    POST /governance/pii-evidence/run [admin]   GET /governance/pii-evidence/{latest|history|report?run_id=}
     GET  /agent/runs                         GET  /agent/runs/{id}              GET  /health
     GET  /reports/history?limit=             GET  /reference/documents          GET  /agent/runs/{id}/progress
     GET  /reports/catalog                    GET  /reports/configs              POST /reports/configs [admin]
@@ -32,7 +33,7 @@ import json
 import logging
 from typing import Any, Callable
 
-from platform_api import adjustments, agent_api, common, compliance, conversations, datahub, ghg, masking, users, governance, portfolio, progress, report_builder, reports
+from platform_api import adjustments, agent_api, common, compliance, conversations, datahub, ghg, masking, users, governance, pii_evidence, portfolio, progress, report_builder, reports
 
 log = logging.getLogger()
 log.setLevel(logging.INFO)
@@ -50,6 +51,10 @@ ACTIONS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "scenario": portfolio.scenario,
     "pii_mask": governance.pii_mask,
     "finops_summary": governance.finops_summary,
+    "pii_evidence_run": pii_evidence.run,
+    "pii_evidence_latest": pii_evidence.latest,
+    "pii_evidence_history": pii_evidence.history,
+    "pii_evidence_report": pii_evidence.report,
     "agent_chat": agent_api.chat_submit,
     "agent_chat_worker": agent_api.chat_worker,
     "agent_runs": agent_api.runs,
@@ -90,6 +95,8 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/compliance/attest"): "compliance_attest", ("POST", "/compliance/scan"): "regulatory_scan_start",
     ("GET", "/ghg/inventory"): "ghg_inventory", ("GET", "/portfolio"): "portfolio", ("POST", "/scenario"): "scenario",
     ("POST", "/governance/pii-mask"): "pii_mask", ("GET", "/governance/finops"): "finops_summary",
+    ("POST", "/governance/pii-evidence/run"): "pii_evidence_run", ("GET", "/governance/pii-evidence/latest"): "pii_evidence_latest",
+    ("GET", "/governance/pii-evidence/history"): "pii_evidence_history", ("GET", "/governance/pii-evidence/report"): "pii_evidence_report",
     ("POST", "/agent/chat"): "agent_chat", ("GET", "/agent/runs"): "agent_runs",
     ("GET", "/reports/history"): "reports_history", ("GET", "/reference/documents"): "reference_documents",
     ("GET", "/reports/catalog"): "report_catalog", ("GET", "/reports/configs"): "report_configs", ("POST", "/reports/generate"): "report_generate",
@@ -104,9 +111,9 @@ ROUTES: dict[tuple[str, str], str] = {
 }
 AGENT_ONLY = {"report_config_get", "template_get", "template_propose", "alert_context", "data_query"}  # agent-only actions are not routed
 ADMIN_ONLY = {"compliance_attest", "regulatory_scan_start", "data_alert_status", "data_adjust_suggest", "data_adjust_request", "data_adjust_decide",
-              "data_adjust_revoke", "masking_draft", "masking_preview"}
+              "data_adjust_revoke", "masking_draft", "masking_preview", "pii_evidence_run"}
 MASTER_ONLY = {"masking_publish"}
-ACTOR_ACTIONS = {"data_alert_status", "data_adjustments", "data_adjust_request", "data_adjust_decide", "data_adjust_revoke", "masking_draft", "masking_publish"}  # get _actor / _actor_id
+ACTOR_ACTIONS = {"data_alert_status", "data_adjustments", "data_adjust_request", "data_adjust_decide", "data_adjust_revoke", "masking_draft", "masking_publish", "pii_evidence_run"}  # get _actor / _actor_id
 
 
 def _claims(event: dict[str, Any]) -> dict[str, Any]:

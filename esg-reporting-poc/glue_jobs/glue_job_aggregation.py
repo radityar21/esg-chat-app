@@ -65,6 +65,8 @@ LOANS_BASE = f"s3://{RAW_BUCKET}/raw/loan_portfolio/"
 # Output paths (per REQ-DDL-05)
 SUMMARY_OUTPUT_TEMPLATE = f"s3://{AGGREGATED_BUCKET}/aggregated/ghg_summary_annual/reporting_year={{}}/"
 PCAF_SECTOR_OUTPUT_TEMPLATE = f"s3://{AGGREGATED_BUCKET}/aggregated/pcaf_by_sector/reporting_year={{}}/"
+# Institution-level HR figures for report generation: the report path reads the aggregated zone only (LLM data boundary)
+HR_OUTPUT_TEMPLATE = f"s3://{AGGREGATED_BUCKET}/aggregated/hr_metrics_annual/reporting_year={{}}/"
 
 # Bank identifier (single institution for POC)
 BANK_ID = "GENERIC_FI_001"
@@ -504,6 +506,17 @@ def main():
         year_path = FACILITY_OUTPUT_TEMPLATE.format(year)
         year_df.write.mode("overwrite").parquet(year_path)
         logger.info(f"  Written scope1_by_facility year {year} to {year_path}")
+
+    # Institution-level HR metrics (one row per year, no employee-level data) for the report generator
+    hr_metrics_annual = hr_df.select(
+        "period_date", "fte_total", "fte_female_pct", "fte_management_female_pct", "new_hire_count",
+        "voluntary_turnover_pct", "training_hours_per_fte", "discrimination_cases", "reporting_year",
+    ).dropDuplicates(["reporting_year"])
+    for year in REPORTING_YEARS:
+        year_df = hr_metrics_annual.filter(F.col("reporting_year") == year).drop("reporting_year")
+        year_path = HR_OUTPUT_TEMPLATE.format(year)
+        year_df.write.mode("overwrite").parquet(year_path)
+        logger.info(f"  Written hr_metrics_annual year {year} to {year_path}")
 
     # =========================================================================
     # STEP 11: SUMMARY STATS

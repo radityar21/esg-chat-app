@@ -108,3 +108,32 @@ TBLPROPERTIES (
     'classification'                        = 'parquet',
     'has_encrypted_data'                    = 'true'
 );
+
+-- ---------------------------------------------------------------------------
+-- Table: esg_aggregated.hr_metrics_annual
+-- Institution-level social metrics copied by the aggregation job. No employee-level rows or identifiers.
+-- ---------------------------------------------------------------------------
+CREATE EXTERNAL TABLE IF NOT EXISTS esg_aggregated.hr_metrics_annual (
+    period_date                 DATE    COMMENT 'Year-end snapshot date.',
+    fte_total                   INT     COMMENT 'Institution total full-time equivalent headcount.',
+    fte_female_pct              DOUBLE  COMMENT 'Female employee percentage.',
+    fte_management_female_pct   DOUBLE  COMMENT 'Women in management percentage.',
+    new_hire_count              INT     COMMENT 'Institution new hires during the year.',
+    voluntary_turnover_pct      DOUBLE  COMMENT 'Institution voluntary attrition rate.',
+    training_hours_per_fte      DOUBLE  COMMENT 'Average training hours per FTE.',
+    discrimination_cases        INT     COMMENT 'Institution total reported discrimination cases.'
+)
+PARTITIONED BY (
+    reporting_year              INT     COMMENT 'Reporting year.'
+)
+STORED AS PARQUET
+LOCATION 's3://esg-data-aggregated-061039769766/aggregated/hr_metrics_annual/'
+TBLPROPERTIES (
+    'projection.enabled'                    = 'true',
+    'projection.reporting_year.type'        = 'integer',
+    'projection.reporting_year.range'       = '2020,2035',
+    'storage.location.template'             = 's3://esg-data-aggregated-061039769766/aggregated/hr_metrics_annual/reporting_year=${reporting_year}',
+    'parquet.compress'                      = 'SNAPPY',
+    'classification'                        = 'parquet',
+    'has_encrypted_data'                    = 'true'
+);
