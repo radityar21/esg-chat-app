@@ -228,3 +228,13 @@ html.light aside { background: rgba(236, 240, 250, 0.72) !important; border-righ
 /* page headers: let the photo show through, veiled in the theme tint instead of washed out */
 html.light .page-hero-img { opacity: 0.85; }
 html.light .page-hero-veil { background: linear-gradient(90deg, rgba(233,238,250,0.95) 0%, rgba(233,238,250,0.78) 45%, rgba(233,238,250,0.15) 100%); }
+
+/* ─── Light theme: faint secondary text (built for white-on-navy) is too pale on the tinted background.
+   Raise the floor so captions, ids and metadata stay readable; the hierarchy (bold > normal > muted) is kept. ─── */
+html.light .text-white\/15, html.light .text-white\/20, html.light .text-white\/25 { color: rgb(var(--c-fg) / 0.52); }
+html.light .text-white\/30, html.light .text-white\/35 { color: rgb(var(--c-fg) / 0.58); }
+html.light .text-white\/40, html.light .text-white\/45 { color: rgb(var(--c-fg) / 0.64); }
+html.light .text-white\/50, html.light .text-white\/55 { color: rgb(var(--c-fg) / 0.70); }
+html.light .text-white\/60, html.light .text-white\/65 { color: rgb(var(--c-fg) / 0.76); }
+html.light .text-white\/70, html.light .text-white\/75 { color: rgb(var(--c-fg) / 0.82); }
+html.light .placeholder-white\/30::placeholder { color: rgb(var(--c-fg) / 0.5); }
