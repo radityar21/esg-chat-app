@@ -23,11 +23,12 @@ _NUM = re.compile(r"(?<![\w.,/\-−])([-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)
 # Words after which a number is a reference or an identifier, not a quantity
 _REF_WORDS = {
     "iso", "gri", "pojk", "seojk", "ojk", "uu", "no", "nomor", "number", "ifrs", "esrs", "sasb", "pspk", "pcaf", "scope", "category",
-    "kategori", "cat", "para", "paragraph", "paragraf", "paragraphs", "page", "pages", "halaman", "hal", "table", "tabel", "figure",
+    "kategori", "cat", "para", "tables", "figures", "vol", "volume", "annexes", "rev", "paragraph", "paragraf", "paragraphs", "page", "pages", "halaman", "hal", "table", "tabel", "figure",
     "gambar", "section", "sections", "bagian", "bab", "chapter", "appendix", "lampiran", "v", "version", "versi", "ar", "tier", "pasal",
     "article", "annex", "ayat", "sdg", "tcfd", "sbti", "fy", "q", "phase", "fase", "tahap", "step", "langkah",
 }
-_PREV_WORD = re.compile(r"([A-Za-z]+)\.?\s*$")
+# the word before the number, also across a list of references ("Tables 2.2, 2.3", "para 29 and 33")
+_PREV_WORD = re.compile(r"([A-Za-z]+)\.?\s*(?:[\d.()a-z]+\s*(?:,|and|dan|&|or|atau)\s*)*$")
 _COMPACT = {"en": [(1e12, "trillion", "T"), (1e9, "billion", "B"), (1e6, "million", "M")],
             "id": [(1e12, "triliun", "T"), (1e9, "miliar", "M"), (1e6, "juta", "jt")]}
 
@@ -61,8 +62,8 @@ def _is_year(v: float, raw: str) -> bool:
     return "." not in raw and "," not in raw and 1900 <= v <= 2100 and float(v).is_integer()
 
 
-def number(v: Any, lang: str = "en", raw: str | None = None) -> str:
-    """One numeric value in the display format. Non-numbers are returned as text."""
+def number(v: Any, lang: str = "en", raw: str | None = None, keep: bool = False) -> str:
+    """One numeric value in the display format. keep=True keeps every decimal (emission factors). Non-numbers are returned as text."""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return "" if v is None else str(v)
     if math.isnan(v) or math.isinf(v):
@@ -72,7 +73,7 @@ def number(v: Any, lang: str = "en", raw: str | None = None) -> str:
         raw = f"{v:.6f}".rstrip("0")
     if _is_year(float(v), raw):
         return raw
-    nd = _digits(abs(float(v)), _decimals(raw))
+    nd = _decimals(raw) if keep and abs(v) < 1000 else _digits(abs(float(v)), _decimals(raw))
     s = f"{v:,.{nd}f}"
     if s in ("-0", "-0.00"):
         s = s[1:]
@@ -113,13 +114,13 @@ def _skip(text: str, m: re.Match[str]) -> bool:
     start = m.start(1)
     before = text[:start]
     raw = m.group(1)
-    if not before.strip() and "." in raw and "," not in raw and re.match(r"\s+[^\W\d]", text[m.end(1):]):
+    if not before.strip() and "." in raw and "," not in raw and re.match(r"\s+[A-Z]", text[m.end(1):]):
         return True  # leading section number of a title ("1.4 GHG intensity")
-    w = _PREV_WORD.search(before[-24:])
+    w = _PREV_WORD.search(before[-40:])
     return bool(w and w.group(1).lower() in _REF_WORDS)
 
 
-def text(s: Any, lang: str = "en") -> Any:
+def text(s: Any, lang: str = "en", keep: bool = False) -> Any:
     """Every quantity in a piece of running text in the display format. Non-strings are returned unchanged."""
     if not isinstance(s, str) or not any(c.isdigit() for c in s):
         return s
@@ -135,25 +136,25 @@ def text(s: Any, lang: str = "en") -> Any:
         val, plain = p
         if _is_year(val, raw):
             return m.group(0)
-        out = number(int(val) if "." not in plain else val, lang, plain)
+        out = number(int(val) if "." not in plain else val, lang, plain, keep)
         return ("−" + out.lstrip("-")) if m.group(1).startswith("−") else out
 
     return _NUM.sub(sub, s)
 
 
-def cell(v: Any, lang: str = "en") -> str:
-    """A table cell: numbers by number(), text by text()."""
+def cell(v: Any, lang: str = "en", keep: bool = False) -> str:
+    """A table cell: numbers by number(), text by text(). keep=True keeps every decimal."""
     if isinstance(v, bool):
         return str(v)
     if isinstance(v, (int, float)):
-        return number(v, lang)
+        return number(v, lang, keep=keep)
     if v is None:
         return ""
     p = parse(v)
     if p is not None:
         val, raw = p
-        return number(int(val) if "." not in raw else val, lang, raw)
-    return text(str(v), lang)
+        return number(int(val) if "." not in raw else val, lang, raw, keep)
+    return text(str(v), lang, keep)
 
 
 # Fields of a section JSON that hold running text

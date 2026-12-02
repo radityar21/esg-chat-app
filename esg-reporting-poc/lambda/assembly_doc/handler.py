@@ -184,6 +184,7 @@ except ImportError:  # pragma: no cover
 
 NOT_SET = "Not set"
 NOT_CAPTURED = "Not yet captured"
+_PLACEHOLDER_ID = {"Not yet captured": "Belum tercatat", "Not set": "Belum ditetapkan"}  # shown in Indonesian reports
 
 try:
     import review_notes as rv
@@ -1802,7 +1803,9 @@ def _add_esg_table(doc: Document, table_data: dict[str, Any]) -> None:
                 break
             cell = table.rows[row_idx + 1].cells[col_idx]
             str_val = str(cell_value) if cell_value is not None else ""
-            cell.text = dn.cell(cell_value, _LANG)
+            if _LANG == "id" and str_val in _PLACEHOLDER_ID:
+                cell_value = _PLACEHOLDER_ID[str_val]
+            cell.text = dn.cell(cell_value, _LANG, keep=bool(table_data.get("keep_precision")))
             para = cell.paragraphs[0]
             if _is_numeric(str_val):
                 para.alignment = WD_ALIGN_PARAGRAPH.RIGHT
@@ -1826,11 +1829,21 @@ def _add_esg_table(doc: Document, table_data: dict[str, Any]) -> None:
 # COVER PAGE, TOC, APPENDICES
 # =============================================================================
 
+def _t(en: str, id_text: str) -> str:
+    """Fixed document text in the report language. Technical terms (Scope 1/2/3, tCO₂e, PCAF, GHG Protocol) stay English."""
+    return id_text if _LANG == "id" else en
+
+
+def _tx(text: str) -> str:
+    """Code-written prose with numbers (factors, GWP values) in the report's number format."""
+    return dn.text(text, _LANG, keep=True)
+
+
 def _add_cover_page(doc: Document, bank_id: str, framework: str, year: int,
                     timestamp: datetime, execution_id: str) -> None:
     """Add formatted cover page."""
     doc.add_paragraph()
-    p_logo = doc.add_paragraph("[INSTITUTION LOGO]")
+    p_logo = doc.add_paragraph(_t("[INSTITUTION LOGO]", "[LOGO INSTITUSI]"))
     p_logo.alignment = WD_ALIGN_PARAGRAPH.CENTER
     for run in p_logo.runs:
         run.font.size = Pt(12)
@@ -1839,22 +1852,22 @@ def _add_cover_page(doc: Document, bank_id: str, framework: str, year: int,
     doc.add_paragraph()
     doc.add_paragraph()
 
-    title = doc.add_heading("ESG Sustainability Report", level=1)
+    title = doc.add_heading(_t("ESG Sustainability Report", "Laporan Keberlanjutan"), level=1)
     title.alignment = WD_ALIGN_PARAGRAPH.CENTER
     _style_heading(title, level=1)
 
-    subtitle = doc.add_heading(f"Reporting Year {year}", level=2)
+    subtitle = doc.add_heading(_t(f"Reporting Year {year}", f"Tahun Pelaporan {year}"), level=2)
     subtitle.alignment = WD_ALIGN_PARAGRAPH.CENTER
     _style_heading(subtitle, level=2)
 
     doc.add_paragraph()
 
     meta_items = [
-        ("Institution", bank_id),
+        (_t("Institution", "Institusi"), bank_id),
         ("Framework", framework),
-        ("Generated", timestamp.strftime("%Y-%m-%d %H:%M UTC")),
-        ("Status", "DRAFT — Subject to Review"),
-        ("Assurance Level", "None"),
+        (_t("Generated", "Dibuat"), timestamp.strftime("%Y-%m-%d %H:%M UTC")),
+        ("Status", _t("DRAFT — Subject to Review", "DRAF — Menunggu Review")),
+        (_t("Assurance Level", "Tingkat Asurans"), _t("None", "Tidak ada")),
     ]
     for label, value in meta_items:
         p = doc.add_paragraph()
@@ -1868,9 +1881,9 @@ def _add_cover_page(doc: Document, bank_id: str, framework: str, year: int,
 
     conf = doc.add_paragraph()
     conf.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run = conf.add_run(
-        "CONFIDENTIAL — This document is for internal review purposes only. "
-        "Do not distribute without authorization.")
+    run = conf.add_run(_t(
+        "CONFIDENTIAL — This document is for internal review purposes only. Do not distribute without authorization.",
+        "RAHASIA — Dokumen ini hanya untuk keperluan review internal. Dilarang disebarluaskan tanpa izin."))
     run.font.size = Pt(9)
     run.font.italic = True
     run.font.color.rgb = RGBColor(0x99, 0x33, 0x33)
@@ -1885,7 +1898,7 @@ def _add_toc(doc: Document) -> None:
     """Table of Contents field. Its result is pre-filled with the document's headings (see _fill_toc), so the page is never
     empty; Word is asked to update fields on open, which adds the page numbers."""
     global _TOC_PARA
-    toc_heading = doc.add_heading("Table of Contents", level=1)
+    toc_heading = doc.add_heading(_t("Table of Contents", "Daftar Isi"), level=1)
     _style_heading(toc_heading, level=1)
     _TOC_PARA = doc.add_paragraph()
     _page_break(doc)
@@ -1912,7 +1925,7 @@ def _fill_toc(doc: Document) -> None:
         if name in ("Heading 1", "Heading 2") and p.text.strip():
             entries.append((1 if name == "Heading 1" else 2, p.text.strip()))
     if not entries:
-        entries = [(1, "Table of Contents")]
+        entries = [(1, _t("Table of Contents", "Daftar Isi"))]
     first = _TOC_PARA
     r = first.add_run()
     r._r.append(_fldchar("begin"))
@@ -1989,233 +2002,275 @@ def _add_recommendation(doc: Document, rec) -> None:
             vr.font.size = Pt(9.5)
 
 def _add_appendices(doc: Document, sections: list[dict], framework: str, reporting_year: int = 2024, bank_id: str = "GENERIC_FI_001") -> None:
-    """Add comprehensive appendix sections (Phase 3)."""
+    """Add comprehensive appendix sections (Phase 3). Text follows the report language; technical terms stay English."""
+    t = _t
 
     # === APPENDIX A: Methodology & Calculation Approach ===
     _page_break(doc)
-    h = doc.add_heading("Appendix A: Methodology & Calculation Approach", level=1)
+    h = doc.add_heading(t("Appendix A: Methodology & Calculation Approach", "Lampiran A: Metodologi & Pendekatan Perhitungan"), level=1)
     _style_heading(h, level=1)
 
-    _add_formatted_paragraph(doc, "**A.1 Reporting Boundary & Consolidation**")
+    _add_formatted_paragraph(doc, "**" + t("A.1 Reporting Boundary & Consolidation", "A.1 Batas Pelaporan & Konsolidasi") + "**")
     _add_esg_table(doc, {
-        "caption": "Reporting Parameters",
-        "headers": ["Parameter", "Value"],
+        "caption": t("Reporting Parameters", "Parameter Pelaporan"),
+        "headers": ["Parameter", t("Value", "Nilai")],
         "rows": [
-            ["Consolidation Approach", "Operational Control (per GHG Protocol)"],
-            ["Organizational Boundary", "All facilities under operational control"],
-            ["Reporting Period", "01 January – 31 December (annual)"],
-            ["Base Year", "2023 (first year of comprehensive GHG inventory)"],
-            ["Recalculation Policy", "Triggered if structural changes affect >5% of total"],
-            ["Standards Applied", "GHG Protocol Corporate Standard (2015 Revised)"],
-            ["Financed Emissions", "PCAF Global Standard Part A (2022 Revision)"],
+            [t("Consolidation Approach", "Pendekatan Konsolidasi"), t("Operational Control (per GHG Protocol)", "Kendali Operasional (sesuai GHG Protocol)")],
+            [t("Organizational Boundary", "Batas Organisasi"), t("All facilities under operational control", "Seluruh fasilitas di bawah kendali operasional")],
+            [t("Reporting Period", "Periode Pelaporan"), t("01 January – 31 December (annual)", "01 Januari – 31 Desember (tahunan)")],
+            [t("Base Year", "Tahun Dasar"), t("2023 (first year of comprehensive GHG inventory)", "2023 (tahun pertama inventaris GRK yang komprehensif)")],
+            [t("Recalculation Policy", "Kebijakan Penghitungan Ulang"),
+             t("Triggered if structural changes affect >5% of total", "Dilakukan jika perubahan struktural memengaruhi >5% dari total")],
+            [t("Standards Applied", "Standar yang Diterapkan"), t("GHG Protocol Corporate Standard (2015 Revised)", "GHG Protocol Corporate Standard (Revisi 2015)")],
+            ["Financed Emissions", t("PCAF Global Standard Part A (2022 Revision)", "PCAF Global Standard Part A (Revisi 2022)")],
         ],
     })
 
-    _add_formatted_paragraph(doc, "**A.2 Scope 1 — Direct Emissions**")
-    p = doc.add_paragraph(
+    _add_formatted_paragraph(doc, "**" + t("A.2 Scope 1 — Direct Emissions", "A.2 Scope 1 — Emisi Langsung") + "**")
+    p = doc.add_paragraph(_tx(t(
         "Scope 1 covers stationary combustion (diesel generators, natural gas boilers) and "
         "mobile combustion (company fleet vehicles). Calculation method: fuel-based approach "
         "(activity data × emission factor). Emission factors sourced from UK DEFRA 2024/2025 "
         "conversion factors. GWP values from IPCC Sixth Assessment Report (AR6, 100-year): "
-        "CO₂ = 1.0, CH₄ = 29.8, N₂O = 273.0.")
+        "CO₂ = 1.0, CH₄ = 29.8, N₂O = 273.0.",
+        "Scope 1 mencakup pembakaran stasioner (generator diesel, boiler gas alam) dan pembakaran bergerak "
+        "(kendaraan operasional perusahaan). Metode perhitungan: pendekatan berbasis bahan bakar (data aktivitas × "
+        "faktor emisi). Faktor emisi bersumber dari conversion factors UK DEFRA 2024/2025. Nilai GWP dari IPCC Sixth "
+        "Assessment Report (AR6, 100 tahun): CO₂ = 1.0, CH₄ = 29.8, N₂O = 273.0.")))
     _apply_paragraph_format(p)
 
     _add_esg_table(doc, _scope1_factor_table())
 
-    _add_formatted_paragraph(doc, "**A.3 Scope 2 — Indirect Emissions**")
-    p = doc.add_paragraph(
+    _add_formatted_paragraph(doc, "**" + t("A.3 Scope 2 — Indirect Emissions", "A.3 Scope 2 — Emisi Tidak Langsung") + "**")
+    p = doc.add_paragraph(t(
         "Scope 2 covers purchased electricity. Dual reporting: location-based (grid emission factor "
         "of each facility's grid region) and market-based (contractual instruments). The table lists "
         "the grid emission factors the Scope 2 ETL applied in this reporting year. RECs are deducted "
-        "from the market-based calculation only.")
+        "from the market-based calculation only.",
+        "Scope 2 mencakup listrik yang dibeli. Pelaporan ganda: location-based (faktor emisi grid di wilayah grid "
+        "tiap fasilitas) dan market-based (instrumen kontraktual). Tabel berikut memuat faktor emisi grid yang "
+        "diterapkan ETL Scope 2 pada tahun pelaporan ini. REC hanya dikurangkan pada perhitungan market-based."))
     _apply_paragraph_format(p)
 
     _add_esg_table(doc, _scope2_factor_table())
 
-    _add_formatted_paragraph(doc, "**A.4 Scope 3 Category 15 — Financed Emissions (PCAF)**")
-    p = doc.add_paragraph(
+    _add_formatted_paragraph(doc, "**" + t("A.4 Scope 3 Category 15 — Financed Emissions (PCAF)",
+                                           "A.4 Scope 3 Kategori 15 — Financed Emissions (PCAF)") + "**")
+    p = doc.add_paragraph(_tx(t(
         "Financed emissions calculated per PCAF Global GHG Accounting Standard Part A (2022). "
         "Asset class: business loans and project finance. Attribution formula: "
         "Financed Emissions = Σ (Attribution Factor × Borrower Scope 1+2 Emissions). "
         "Attribution Factor = Outstanding Amount / (Total Equity + Total Debt). "
-        "Capped at 1.0 per REQ-ETL-19.")
+        "Capped at 1.0 per REQ-ETL-19.",
+        "Financed emissions dihitung sesuai PCAF Global GHG Accounting Standard Part A (2022). Kelas aset: kredit "
+        "usaha dan pembiayaan proyek. Rumus atribusi: Financed Emissions = Σ (Attribution Factor × emisi Scope 1+2 "
+        "debitur). Attribution Factor = Outstanding Amount / (Total Ekuitas + Total Utang). Dibatasi maksimal 1.0 "
+        "sesuai REQ-ETL-19.")))
     _apply_paragraph_format(p)
 
     _add_esg_table(doc, {
-        "caption": "PCAF Confidence Weighting Factors",
-        "headers": ["PCAF Score", "Description", "Confidence Factor", "Uncertainty"],
+        "caption": t("PCAF Confidence Weighting Factors", "Faktor Bobot Keyakinan PCAF"),
+        "headers": [t("PCAF Score", "Skor PCAF"), t("Description", "Deskripsi"), t("Confidence Factor", "Faktor Keyakinan"),
+                    t("Uncertainty", "Ketidakpastian")],
+        "keep_precision": True,
         "rows": [
-            ["1.0", "Verified (CDP/equivalent)", "1.00", "±5%"],
-            ["1.5", "Audited, unverified", "0.95", "±10%"],
-            ["2.0", "Physical activity-based", "0.90", "±15%"],
-            ["3.0", "EEIO + revenue-based", "0.75", "±25%"],
-            ["4.0", "EEIO + asset-based", "0.60", "±40%"],
-            ["5.0", "Sector-average proxy", "0.45", "±55%"],
+            ["1.0", t("Verified (CDP/equivalent)", "Terverifikasi (CDP/setara)"), "1.00", "±5%"],
+            ["1.5", t("Audited, unverified", "Diaudit, belum terverifikasi"), "0.95", "±10%"],
+            ["2.0", t("Physical activity-based", "Berbasis aktivitas fisik"), "0.90", "±15%"],
+            ["3.0", t("EEIO + revenue-based", "EEIO + berbasis pendapatan"), "0.75", "±25%"],
+            ["4.0", t("EEIO + asset-based", "EEIO + berbasis aset"), "0.60", "±40%"],
+            ["5.0", t("Sector-average proxy", "Proksi rata-rata sektor"), "0.45", "±55%"],
         ],
     })
 
-    _add_formatted_paragraph(doc, "**A.5 Intensity Metrics**")
+    _add_formatted_paragraph(doc, "**" + t("A.5 Intensity Metrics", "A.5 Metrik Intensitas") + "**")
     _add_esg_table(doc, {
-        "caption": "Intensity Metric Definitions",
-        "headers": ["Metric", "Formula", "Scope", "Denominator Source"],
+        "caption": t("Intensity Metric Definitions", "Definisi Metrik Intensitas"),
+        "headers": [t("Metric", "Metrik"), t("Formula", "Rumus"), "Scope", t("Denominator Source", "Sumber Penyebut")],
         "rows": [
-            ["Revenue Intensity", "Total Emissions / Revenue", "Scope 1+2+3", "Audited financial statements"],
-            ["FTE Intensity", "Operational Emissions / FTE", "Scope 1+2 only", "HR system headcount"],
+            [t("Revenue Intensity", "Intensitas Pendapatan"), t("Total Emissions / Revenue", "Total Emisi / Pendapatan"), "Scope 1+2+3",
+             t("Audited financial statements", "Laporan keuangan yang telah diaudit")],
+            [t("FTE Intensity", "Intensitas FTE"), t("Operational Emissions / FTE", "Emisi Operasional / FTE"),
+             t("Scope 1+2 only", "Hanya Scope 1+2"), t("HR system headcount", "Data headcount sistem HR")],
         ],
     })
 
     # === APPENDIX B: Data Quality & Assurance ===
     _page_break(doc)
-    h2 = doc.add_heading("Appendix B: Data Quality & Assurance Statement", level=1)
+    h2 = doc.add_heading(t("Appendix B: Data Quality & Assurance Statement", "Lampiran B: Kualitas Data & Pernyataan Asurans"), level=1)
     _style_heading(h2, level=1)
 
-    p = doc.add_paragraph(
+    p = doc.add_paragraph(t(
         "Data quality is assessed using the PCAF data quality scoring framework (1-5) "
         "for financed emissions and GHG Protocol quality indicators for operational emissions. "
         "This report has NOT been subject to external assurance. Third-party limited assurance "
-        "is recommended for future reporting cycles.")
+        "is recommended for future reporting cycles.",
+        "Kualitas data dinilai dengan kerangka skor kualitas data PCAF (1-5) untuk financed emissions dan indikator "
+        "kualitas GHG Protocol untuk emisi operasional. Laporan ini BELUM melalui asurans eksternal. Limited assurance "
+        "oleh pihak ketiga direkomendasikan untuk siklus pelaporan berikutnya."))
     _apply_paragraph_format(p)
 
     _add_esg_table(doc, {
-        "caption": "Operational Data Quality Assessment",
-        "headers": ["Quality Tier", "Criteria", "Description"],
+        "caption": t("Operational Data Quality Assessment", "Penilaian Kualitas Data Operasional"),
+        "headers": [t("Quality Tier", "Tingkat Kualitas"), t("Criteria", "Kriteria"), t("Description", "Deskripsi")],
         "rows": [
-            ["1 (High)", "0 imputed months", "Complete primary data from smart meters"],
-            ["2 (Good)", "1-2 imputed months", "Minor gaps filled with facility-type avg"],
-            ["3 (Moderate)", "3-5 imputed months", "Significant estimation required"],
-            ["4 (Low)", "6+ imputed months", "Majority estimated — improvement needed"],
+            [t("1 (High)", "1 (Tinggi)"), t("0 imputed months", "0 bulan diimputasi"),
+             t("Complete primary data from smart meters", "Data primer lengkap dari smart meter")],
+            [t("2 (Good)", "2 (Baik)"), t("1-2 imputed months", "1-2 bulan diimputasi"),
+             t("Minor gaps filled with facility-type avg", "Celah kecil diisi rata-rata tipe fasilitas")],
+            [t("3 (Moderate)", "3 (Sedang)"), t("3-5 imputed months", "3-5 bulan diimputasi"),
+             t("Significant estimation required", "Memerlukan estimasi yang signifikan")],
+            [t("4 (Low)", "4 (Rendah)"), t("6+ imputed months", "6+ bulan diimputasi"),
+             t("Majority estimated — improvement needed", "Sebagian besar diestimasi — perlu perbaikan")],
         ],
     })
 
-    p2 = doc.add_paragraph(
+    p2 = doc.add_paragraph(t(
         "Improvement Plan: Target 100% smart meter coverage across all facilities by Q4 2025. "
-        "Monthly automated data ingestion via utility API integration in development.")
+        "Monthly automated data ingestion via utility API integration in development.",
+        "Rencana Perbaikan: target cakupan smart meter 100% di seluruh fasilitas pada Q4 2025. Ingesti data otomatis "
+        "bulanan melalui integrasi API utilitas sedang dikembangkan."))
     _apply_paragraph_format(p2)
 
     # === APPENDIX C: Sector Classification ===
     _page_break(doc)
-    h3 = doc.add_heading("Appendix C: Sector Classification & PCAF Mapping", level=1)
+    h3 = doc.add_heading(t("Appendix C: Sector Classification & PCAF Mapping", "Lampiran C: Klasifikasi Sektor & Pemetaan PCAF"), level=1)
     _style_heading(h3, level=1)
 
-    p = doc.add_paragraph(
+    p = doc.add_paragraph(t(
         "Sector classification follows NACE Rev. 2 codes mapped to PCAF asset classes. "
-        "All productive loans in the portfolio are classified into one of the sectors below.")
+        "All productive loans in the portfolio are classified into one of the sectors below.",
+        "Klasifikasi sektor mengikuti kode NACE Rev. 2 yang dipetakan ke kelas aset PCAF. Seluruh kredit produktif "
+        "dalam portofolio diklasifikasikan ke salah satu sektor di bawah ini."))
     _apply_paragraph_format(p)
 
+    reports, eeio = t("Company Reports", "Laporan Perusahaan"), "EEIO (Exiobase)"
     _add_esg_table(doc, {
-        "caption": "PCAF Sector Classification",
-        "headers": ["NACE Code", "Sector", "PCAF Asset Class", "Emission Factor Source"],
-        "rows": [
-            ["B.06", "Energy — Oil & Gas", "Business Loans", "CDP / Company Reports"],
-            ["C.23", "Manufacturing — Cement", "Business Loans", "EEIO (Exiobase)"],
-            ["C.24", "Manufacturing — Steel", "Business Loans", "EEIO (Exiobase)"],
-            ["C.10", "Manufacturing — Food", "Business Loans", "EEIO (Exiobase)"],
-            ["L.68", "Real Estate — Commercial", "Commercial Real Estate", "Building EPC"],
-            ["L.68.2", "Real Estate — Residential", "Mortgages", "Building EPC"],
-            ["H.49", "Transportation — Road", "Business Loans", "Company Reports"],
-            ["A.01", "Agriculture", "Business Loans", "EEIO (Exiobase)"],
-            ["G.47", "Retail Trade", "Business Loans", "EEIO (Exiobase)"],
-            ["K.64", "Financial Services", "Business Loans", "Company Reports"],
+        "caption": t("PCAF Sector Classification", "Klasifikasi Sektor PCAF"),
+        "headers": [t("NACE Code", "Kode NACE"), t("Sector", "Sektor"), t("PCAF Asset Class", "Kelas Aset PCAF"),
+                    t("Emission Factor Source", "Sumber Faktor Emisi")],
+        "rows": [  # PCAF asset class names are the standard's own terms
+            ["B.06", t("Energy — Oil & Gas", "Energi — Minyak & Gas"), "Business Loans", "CDP / " + reports],
+            ["C.23", t("Manufacturing — Cement", "Manufaktur — Semen"), "Business Loans", eeio],
+            ["C.24", t("Manufacturing — Steel", "Manufaktur — Baja"), "Business Loans", eeio],
+            ["C.10", t("Manufacturing — Food", "Manufaktur — Makanan"), "Business Loans", eeio],
+            ["L.68", t("Real Estate — Commercial", "Real Estat — Komersial"), "Commercial Real Estate", "Building EPC"],
+            ["L.68.2", t("Real Estate — Residential", "Real Estat — Residensial"), "Mortgages", "Building EPC"],
+            ["H.49", t("Transportation — Road", "Transportasi — Darat"), "Business Loans", reports],
+            ["A.01", t("Agriculture", "Pertanian"), "Business Loans", eeio],
+            ["G.47", t("Retail Trade", "Perdagangan Eceran"), "Business Loans", eeio],
+            ["K.64", t("Financial Services", "Jasa Keuangan"), "Business Loans", reports],
         ],
     })
 
     # === APPENDIX D: GRI Content Index ===
     if framework in ("GRI_305", "MULTI_FRAMEWORK"):
         _page_break(doc)
-        h4 = doc.add_heading("Appendix D: GRI Content Index", level=1)
+        h4 = doc.add_heading(t("Appendix D: GRI Content Index", "Lampiran D: Indeks Konten GRI"), level=1)
         _style_heading(h4, level=1)
 
-        p = doc.add_paragraph(
+        p = doc.add_paragraph(t(
             "This report has been prepared with reference to the GRI Standards (2021). "
-            "GRI 102: Climate Change 2025 supersedes GRI 305 effective 1 January 2027.")
+            "GRI 102: Climate Change 2025 supersedes GRI 305 effective 1 January 2027.",
+            "Laporan ini disusun dengan merujuk pada GRI Standards (2021). GRI 102: Climate Change 2025 menggantikan "
+            "GRI 305 efektif 1 Januari 2027."))
         _apply_paragraph_format(p)
 
+        done, partial = t("✅ Disclosed", "✅ Diungkapkan"), t("⚠️ Partial", "⚠️ Sebagian")
+        social, appx_a, pcaf = t("Social", "Sosial"), t("Appendix A", "Lampiran A"), "PCAF / Scope 3"
         _add_esg_table(doc, {
-            "caption": "GRI Standards Content Index",
-            "headers": ["GRI Standard", "Disclosure", "Section", "Status"],
+            "caption": t("GRI Standards Content Index", "Indeks Konten GRI Standards"),
+            "headers": [t("GRI Standard", "Standar GRI"), t("Disclosure", "Pengungkapan"), t("Section", "Bagian"), "Status"],
             "rows": [
-                ["GRI 2-7", "Employees", "Social", "✅ Disclosed"],
-                ["GRI 305-1", "Direct (Scope 1) GHG emissions", "Scope 1", "✅ Disclosed"],
-                ["GRI 305-1a", "Gross Scope 1 in tCO₂e", "Scope 1", "✅ Disclosed"],
-                ["GRI 305-1b", "Gases included (CO₂, CH₄, N₂O)", "Scope 1", "✅ Disclosed"],
-                ["GRI 305-1e", "Emission factors & GWP source", "Appendix A", "✅ Disclosed"],
-                ["GRI 305-1f", "Consolidation approach", "Appendix A", "✅ Disclosed"],
-                ["GRI 305-1g", "Standards used", "Appendix A", "✅ Disclosed"],
-                ["GRI 305-2", "Energy indirect (Scope 2)", "Scope 2", "✅ Disclosed"],
-                ["GRI 305-2a", "Location-based + Market-based", "Scope 2", "✅ Disclosed"],
-                ["GRI 305-3", "Other indirect (Scope 3)", "PCAF / Scope 3", "✅ Disclosed"],
-                ["GRI 305-3a", "Category 15: Investments (PCAF)", "PCAF / Scope 3", "✅ Disclosed"],
-                ["GRI 305-4", "GHG emissions intensity", "Intensity", "✅ Disclosed"],
-                ["GRI 305-5", "Reduction of GHG emissions", "Reduction", "⚠️ Partial"],
-                ["GRI 401-1", "New hires and turnover", "Social", "✅ Disclosed"],
-                ["GRI 404-1", "Training hours per employee", "Social", "✅ Disclosed"],
-                ["GRI 405-1", "Diversity of governance bodies", "Social", "✅ Disclosed"],
-                ["GRI 406-1", "Discrimination incidents", "Social", "✅ Disclosed"],
+                ["GRI 2-7", t("Employees", "Karyawan"), social, done],
+                ["GRI 305-1", t("Direct (Scope 1) GHG emissions", "Emisi GRK langsung (Scope 1)"), "Scope 1", done],
+                ["GRI 305-1a", t("Gross Scope 1 in tCO₂e", "Scope 1 gross dalam tCO₂e"), "Scope 1", done],
+                ["GRI 305-1b", t("Gases included (CO₂, CH₄, N₂O)", "Gas yang dicakup (CO₂, CH₄, N₂O)"), "Scope 1", done],
+                ["GRI 305-1e", t("Emission factors & GWP source", "Faktor emisi & sumber GWP"), appx_a, done],
+                ["GRI 305-1f", t("Consolidation approach", "Pendekatan konsolidasi"), appx_a, done],
+                ["GRI 305-1g", t("Standards used", "Standar yang digunakan"), appx_a, done],
+                ["GRI 305-2", t("Energy indirect (Scope 2)", "Emisi tidak langsung energi (Scope 2)"), "Scope 2", done],
+                ["GRI 305-2a", "Location-based + Market-based", "Scope 2", done],
+                ["GRI 305-3", t("Other indirect (Scope 3)", "Emisi tidak langsung lain (Scope 3)"), pcaf, done],
+                ["GRI 305-3a", t("Category 15: Investments (PCAF)", "Kategori 15: Investasi (PCAF)"), pcaf, done],
+                ["GRI 305-4", t("GHG emissions intensity", "Intensitas emisi GRK"), t("Intensity", "Intensitas"), done],
+                ["GRI 305-5", t("Reduction of GHG emissions", "Pengurangan emisi GRK"), t("Reduction", "Pengurangan"), partial],
+                ["GRI 401-1", t("New hires and turnover", "Karyawan baru dan turnover"), social, done],
+                ["GRI 404-1", t("Training hours per employee", "Jam pelatihan per karyawan"), social, done],
+                ["GRI 405-1", t("Diversity of governance bodies", "Keberagaman badan tata kelola"), social, done],
+                ["GRI 406-1", t("Discrimination incidents", "Insiden diskriminasi"), social, done],
             ],
-            "source_note": "GRI Standards 2021. Note: GRI 102 (2025) supersedes GRI 305 from 2027."
+            "source_note": t("GRI Standards 2021. Note: GRI 102 (2025) supersedes GRI 305 from 2027.",
+                             "GRI Standards 2021. Catatan: GRI 102 (2025) menggantikan GRI 305 mulai 2027.")
         })
 
     # === APPENDIX E: Framework Disclosure Cross-Reference ===
     if framework == "MULTI_FRAMEWORK":
         _page_break(doc)
-        h5 = doc.add_heading("Appendix E: Framework Disclosure Cross-Reference", level=1)
+        h5 = doc.add_heading(t("Appendix E: Framework Disclosure Cross-Reference", "Lampiran E: Rujukan Silang Pengungkapan Framework"), level=1)
         _style_heading(h5, level=1)
 
-        p = doc.add_paragraph(
+        p = doc.add_paragraph(t(
             "This report simultaneously addresses requirements from four sustainability "
             "reporting frameworks. The table below maps report sections to specific "
-            "disclosure requirements per framework.")
+            "disclosure requirements per framework.",
+            "Laporan ini sekaligus memenuhi persyaratan empat framework pelaporan keberlanjutan. Tabel di bawah memetakan "
+            "bagian laporan ke persyaratan pengungkapan tiap framework."))
         _apply_paragraph_format(p)
 
+        na = t("N/A", "Tidak berlaku")
         _add_esg_table(doc, {
-            "caption": "Multi-Framework Disclosure Mapping",
-            "headers": ["Report Section", "GRI 305", "IFRS S2", "ESRS E1", "OJK PSPK"],
+            "caption": t("Multi-Framework Disclosure Mapping", "Pemetaan Pengungkapan Multi-Framework"),
+            "headers": [t("Report Section", "Bagian Laporan"), "GRI 305", "IFRS S2", "ESRS E1", "OJK PSPK"],
             "rows": [
-                ["Scope 1 Emissions", "305-1 (a-g)", "Para 29(a)(i)", "DR E1-6 §44", "Lampiran II.A.1"],
-                ["Scope 2 Emissions", "305-2 (a-e)", "Para 29(a)(ii)", "DR E1-6 §47-48", "Lampiran II.A.2"],
+                [t("Scope 1 Emissions", "Emisi Scope 1"), "305-1 (a-g)", "Para 29(a)(i)", "DR E1-6 §44", "Lampiran II.A.1"],
+                [t("Scope 2 Emissions", "Emisi Scope 2"), "305-2 (a-e)", "Para 29(a)(ii)", "DR E1-6 §47-48", "Lampiran II.A.2"],
                 ["Scope 3 / Financed", "305-3 (a-f)", "Para 29(a)(iv)", "DR E1-6 §51-54", "Lampiran II.A.3"],
-                ["Intensity", "305-4 (a-d)", "Para 29(b)", "DR E1-6 §55-56", "Lampiran II.B"],
-                ["Reduction Targets", "305-5 (a-e)", "Para 33-36", "DR E1-4 §34-42", "Lampiran II.C"],
-                ["Governance", "N/A", "Para 5-9", "ESRS 2 GOV-1", "Lampiran I"],
-                ["Transition Plan", "N/A", "Para 14-15", "DR E1-1 §14-19", "Lampiran III"],
-                ["Social Metrics", "401/404/405/406", "N/A", "ESRS S1", "Lampiran IV"],
+                [t("Intensity", "Intensitas"), "305-4 (a-d)", "Para 29(b)", "DR E1-6 §55-56", "Lampiran II.B"],
+                [t("Reduction Targets", "Target Pengurangan"), "305-5 (a-e)", "Para 33-36", "DR E1-4 §34-42", "Lampiran II.C"],
+                [t("Governance", "Tata Kelola"), na, "Para 5-9", "ESRS 2 GOV-1", "Lampiran I"],
+                [t("Transition Plan", "Rencana Transisi"), na, "Para 14-15", "DR E1-1 §14-19", "Lampiran III"],
+                [t("Social Metrics", "Metrik Sosial"), "401/404/405/406", na, "ESRS S1", "Lampiran IV"],
             ],
-            "source_note": "Cross-reference per framework publication (GRI 2021, IFRS S2 2023, ESRS 2023, POJK 51/2017)"
+            "source_note": t("Cross-reference per framework publication (GRI 2021, IFRS S2 2023, ESRS 2023, POJK 51/2017)",
+                             "Rujukan silang sesuai publikasi tiap framework (GRI 2021, IFRS S2 2023, ESRS 2023, POJK 51/2017)")
         })
 
     # === APPENDIX F: Glossary ===
     _page_break(doc)
-    h6 = doc.add_heading("Appendix F: Glossary of Terms & Abbreviations", level=1)
+    h6 = doc.add_heading(t("Appendix F: Glossary of Terms & Abbreviations", "Lampiran F: Glosarium Istilah & Singkatan"), level=1)
     _style_heading(h6, level=1)
 
     _add_esg_table(doc, {
-        "caption": "Glossary",
-        "headers": ["Term / Abbreviation", "Definition"],
+        "caption": t("Glossary", "Glosarium"),
+        "headers": [t("Term / Abbreviation", "Istilah / Singkatan"), t("Definition", "Definisi")],
         "rows": [
-            ["tCO₂e", "Tonnes of carbon dioxide equivalent"],
-            ["GHG", "Greenhouse Gas"],
-            ["GWP", "Global Warming Potential (100-year, IPCC AR6)"],
+            ["tCO₂e", t("Tonnes of carbon dioxide equivalent", "Ton setara karbon dioksida")],
+            ["GHG", t("Greenhouse Gas", "Gas rumah kaca (GRK)")],
+            ["GWP", t("Global Warming Potential (100-year, IPCC AR6)", "Global Warming Potential (100 tahun, IPCC AR6)")],
             ["PCAF", "Partnership for Carbon Accounting Financials"],
             ["SBTi", "Science Based Targets initiative"],
             ["NZBA", "Net-Zero Banking Alliance"],
-            ["NDC", "Nationally Determined Contribution (Paris Agreement)"],
-            ["RECs", "Renewable Energy Certificates"],
-            ["PPA", "Power Purchase Agreement"],
-            ["EF", "Emission Factor"],
-            ["FTE", "Full-Time Equivalent (headcount)"],
-            ["YoY", "Year-over-Year"],
+            ["NDC", t("Nationally Determined Contribution (Paris Agreement)", "Nationally Determined Contribution (Persetujuan Paris)")],
+            ["RECs", t("Renewable Energy Certificates", "Renewable Energy Certificates (sertifikat energi terbarukan)")],
+            ["PPA", t("Power Purchase Agreement", "Power Purchase Agreement (perjanjian jual beli listrik)")],
+            ["EF", t("Emission Factor", "Faktor emisi")],
+            ["FTE", t("Full-Time Equivalent (headcount)", "Full-Time Equivalent (setara karyawan penuh waktu)")],
+            ["YoY", t("Year-over-Year", "Year-over-Year (dibanding tahun sebelumnya)")],
             ["EEIO", "Environmentally Extended Input-Output (model)"],
             ["GRI", "Global Reporting Initiative"],
-            ["IFRS S2", "IFRS Sustainability Disclosure Standard S2 (Climate)"],
-            ["ESRS E1", "European Sustainability Reporting Standard E1 (Climate Change)"],
-            ["CSRD", "Corporate Sustainability Reporting Directive (EU)"],
-            ["OJK", "Otoritas Jasa Keuangan (Financial Services Authority, Indonesia)"],
-            ["POJK", "Peraturan Otoritas Jasa Keuangan (OJK Regulation)"],
-            ["PSPK", "Penerapan Keuangan Berkelanjutan (Sustainable Finance Implementation)"],
-            ["PLN", "Perusahaan Listrik Negara (State Electricity Company, Indonesia)"],
-            ["DJK-ESDM", "Directorate General of Electricity, Ministry of Energy"],
+            ["IFRS S2", t("IFRS Sustainability Disclosure Standard S2 (Climate)", "IFRS Sustainability Disclosure Standard S2 (Iklim)")],
+            ["ESRS E1", t("European Sustainability Reporting Standard E1 (Climate Change)",
+                          "European Sustainability Reporting Standard E1 (Perubahan Iklim)")],
+            ["CSRD", t("Corporate Sustainability Reporting Directive (EU)", "Corporate Sustainability Reporting Directive (Uni Eropa)")],
+            ["OJK", t("Otoritas Jasa Keuangan (Financial Services Authority, Indonesia)", "Otoritas Jasa Keuangan")],
+            ["POJK", t("Peraturan Otoritas Jasa Keuangan (OJK Regulation)", "Peraturan Otoritas Jasa Keuangan")],
+            ["PSPK", t("Penerapan Keuangan Berkelanjutan (Sustainable Finance Implementation)", "Penerapan Keuangan Berkelanjutan")],
+            ["PLN", t("Perusahaan Listrik Negara (State Electricity Company, Indonesia)", "Perusahaan Listrik Negara")],
+            ["DJK-ESDM", t("Directorate General of Electricity, Ministry of Energy", "Direktorat Jenderal Ketenagalistrikan, Kementerian ESDM")],
         ],
-        "source_note": "Compiled from GHG Protocol, PCAF Standard, and regulatory publications"
+        "source_note": t("Compiled from GHG Protocol, PCAF Standard, and regulatory publications",
+                         "Dihimpun dari GHG Protocol, PCAF Standard, dan publikasi regulator")
     })
 
     # === OJK PSPK MANDATORY TABLE (Enhancement 1) ===
@@ -2294,13 +2349,19 @@ def _scope1_factor_table() -> dict:
     def f(v):  # plain decimals (0.0000097, not 9.7e-06)
         return f"{v:.8f}".rstrip("0").rstrip(".")
     return {
-        "caption": "Scope 1 Emission Factors Applied",
-        "headers": ["Fuel Type", "CO₂ Factor", "CH₄ Factor", "N₂O Factor", "Source"],
+        "caption": _t("Scope 1 Emission Factors Applied", "Faktor Emisi Scope 1 yang Diterapkan"),
+        "headers": [_t("Fuel Type", "Jenis Bahan Bakar"), _t("CO₂ Factor", "Faktor CO₂"), _t("CH₄ Factor", "Faktor CH₄"),
+                    _t("N₂O Factor", "Faktor N₂O"), _t("Source", "Sumber")],
+        "keep_precision": True,  # emission factors keep every decimal
         "rows": [
-            ["Diesel", f"{f(dl['CO2'])} kgCO₂/L", f"{f(dl['CH4'])} kgCH₄/L", f"{f(dl['N2O'])} kgN₂O/L", SCOPE1_FACTOR_SOURCES["diesel_per_litre"]],
-            ["Natural Gas", f"{f(ng['CO2'])} kgCO₂/GJ", f"{f(ng['CH4'])} kgCH₄/GJ", f"{f(ng['N2O'])} kgN₂O/GJ", SCOPE1_FACTOR_SOURCES["natural_gas_per_gj"]],
+            [_t("Diesel", "Solar (diesel)"), f"{f(dl['CO2'])} kgCO₂/L", f"{f(dl['CH4'])} kgCH₄/L", f"{f(dl['N2O'])} kgN₂O/L",
+             SCOPE1_FACTOR_SOURCES["diesel_per_litre"]],
+            [_t("Natural Gas", "Gas Alam"), f"{f(ng['CO2'])} kgCO₂/GJ", f"{f(ng['CH4'])} kgCH₄/GJ", f"{f(ng['N2O'])} kgN₂O/GJ",
+             SCOPE1_FACTOR_SOURCES["natural_gas_per_gj"]],
         ],
-        "source_note": f"Same factors as the Scope 1 ETL. CH₄ and N₂O converted with IPCC AR6 GWP100 (CH₄ = {GWP['CH4']}, N₂O = {GWP['N2O']}).",
+        "source_note": _tx(_t(f"Same factors as the Scope 1 ETL. CH₄ and N₂O converted with IPCC AR6 GWP100 (CH₄ = {GWP['CH4']}, N₂O = {GWP['N2O']}).",
+                              f"Faktor yang sama dengan ETL Scope 1. CH₄ dan N₂O dikonversi dengan GWP100 IPCC AR6 (CH₄ = {GWP['CH4']}, "
+                              f"N₂O = {GWP['N2O']}).")),
     }
 
 
@@ -2310,13 +2371,16 @@ def _scope2_factor_table() -> dict:
     rows = []
     for g in energy.get("grid_emission_factors_applied") or []:
         region = str(g.get("grid_region") or "unknown").replace("_", " ").title()
+        if _LANG == "id":
+            region = {"National": "Nasional", "Unknown": "Tidak diketahui"}.get(region, region)
         ef = g.get("grid_ef_kgco2_per_kwh")
         rows.append([region, f"{ef:.4f}" if isinstance(ef, (int, float)) else NOT_CAPTURED, str(g.get("facility_count") or "—"),
                      "Scope 2 ETL (esg_curated.ghg_scope2)"])
     if not rows:
-        rows = [["—", NOT_CAPTURED, "—", "Scope 2 ETL output not available for this run"]]
-    return {"caption": "Scope 2 Grid Emission Factors Applied",
-            "headers": ["Grid Region", "EF (kgCO₂/kWh)", "Facilities", "Source"], "rows": rows}
+        rows = [["—", NOT_CAPTURED, "—", _t("Scope 2 ETL output not available for this run", "Output ETL Scope 2 tidak tersedia untuk run ini")]]
+    return {"caption": _t("Scope 2 Grid Emission Factors Applied", "Faktor Emisi Grid Scope 2 yang Diterapkan"),
+            "headers": [_t("Grid Region", "Wilayah Grid"), "EF (kgCO₂/kWh)", _t("Facilities", "Fasilitas"), _t("Source", "Sumber")],
+            "keep_precision": True, "rows": rows}
 
 
 def _ojk_rows(reporting_year: int) -> list[list[str]]:
@@ -2375,55 +2439,67 @@ def _render_ojk_pspk_table(doc: Document, framework: str, reporting_year: int) -
         "caption": "Ringkasan Indikator Keberlanjutan",
         "headers": ["No.", "Indikator", "Satuan", f"FY{reporting_year}", f"FY{reporting_year-1}", "Perubahan", "Target", "Pencapaian"],
         "rows": _ojk_rows(reporting_year),
-        "source_note": ("POJK 51/2017 Lampiran. Figures from this run's DATA INPUT (Athena aggregated tables, derived totals, HR metrics); "
-                        "total = Scope 1 + Scope 2 market-based + Scope 3 Cat 15 gross. Targets are not recorded in the platform yet.")
+        "source_note": _t("POJK 51/2017 Lampiran. Figures from this run's DATA INPUT (Athena aggregated tables, derived totals, HR metrics); "
+                          "total = Scope 1 + Scope 2 market-based + Scope 3 Cat 15 gross. Targets are not recorded in the platform yet.",
+                          "POJK 51/2017 Lampiran. Angka dari DATA INPUT run ini (tabel agregat Athena, total turunan, metrik HR); "
+                          "total = Scope 1 + Scope 2 market-based + Scope 3 Kat. 15 gross. Target belum tercatat di platform.")
     })
 
 
 def _render_management_signoff(doc: Document, bank_id: str, reporting_year: int) -> None:
     """Render management statement and sign-off section."""
-    h = doc.add_heading("Management Statement & Sign-off", level=1)
+    t = _t
+    h = doc.add_heading(t("Management Statement & Sign-off", "Pernyataan & Pengesahan Manajemen"), level=1)
     _style_heading(h, level=1)
 
-    h2 = doc.add_heading("Statement of Responsibility", level=2)
+    h2 = doc.add_heading(t("Statement of Responsibility", "Pernyataan Tanggung Jawab"), level=2)
     _style_heading(h2, level=2)
-    p = doc.add_paragraph(
+    p = doc.add_paragraph(t(
         f"The Board of Directors and Management of {bank_id} are responsible for the "
         f"preparation of this Sustainability Report for the financial year ended "
         f"31 December {reporting_year}. This report has been prepared in accordance with "
         f"the reporting frameworks stated herein and presents a balanced and reasonable "
-        f"representation of the institution's environmental, social, and governance performance.")
+        f"representation of the institution's environmental, social, and governance performance.",
+        f"Direksi dan Manajemen {bank_id} bertanggung jawab atas penyusunan Laporan Keberlanjutan ini untuk tahun buku "
+        f"yang berakhir pada 31 Desember {reporting_year}. Laporan ini disusun sesuai dengan framework pelaporan yang "
+        f"disebutkan di dalamnya dan menyajikan gambaran yang seimbang dan wajar atas kinerja lingkungan, sosial, dan "
+        f"tata kelola institusi."))
     _apply_paragraph_format(p)
 
-    h3 = doc.add_heading("Internal Review Process", level=2)
+    h3 = doc.add_heading(t("Internal Review Process", "Proses Review Internal"), level=2)
     _style_heading(h3, level=2)
+    date = f"[DD/MM/{reporting_year + 1}]"
+    completed = t("☐ Completed", "☐ Selesai")
     _add_esg_table(doc, {
-        "caption": "Review Process",
-        "headers": ["Review Stage", "Responsible Party", "Date", "Status"],
+        "caption": t("Review Process", "Proses Review"),
+        "headers": [t("Review Stage", "Tahap Review"), t("Responsible Party", "Penanggung Jawab"), t("Date", "Tanggal"), "Status"],
         "rows": [
-            ["Data Collection", "Sustainability Division", f"[DD/MM/{reporting_year + 1}]", "☐ Completed"],
-            ["Methodology Verification", "Risk Management", f"[DD/MM/{reporting_year + 1}]", "☐ Completed"],
-            ["Management Review", "Chief Sustainability Officer", f"[DD/MM/{reporting_year + 1}]", "☐ Completed"],
-            ["Board Approval", "Board of Directors", f"[DD/MM/{reporting_year + 1}]", "☐ Completed"],
+            [t("Data Collection", "Pengumpulan Data"), t("Sustainability Division", "Divisi Keberlanjutan"), date, completed],
+            [t("Methodology Verification", "Verifikasi Metodologi"), t("Risk Management", "Manajemen Risiko"), date, completed],
+            [t("Management Review", "Review Manajemen"), "Chief Sustainability Officer", date, completed],
+            [t("Board Approval", "Persetujuan Direksi"), t("Board of Directors", "Direksi"), date, completed],
         ],
     })
 
-    h4 = doc.add_heading("Assurance Status", level=2)
+    h4 = doc.add_heading(t("Assurance Status", "Status Asurans"), level=2)
     _style_heading(h4, level=2)
-    p2 = doc.add_paragraph(
+    p2 = doc.add_paragraph(t(
         "This report has NOT been subject to external assurance. The institution "
         "recommends obtaining limited assurance for Scope 1, 2, and 3 emissions data "
-        f"in future reporting cycles (target: FY{reporting_year + 1}).")
+        f"in future reporting cycles (target: FY{reporting_year + 1}).",
+        "Laporan ini BELUM melalui asurans eksternal. Institusi merekomendasikan limited assurance atas data emisi "
+        f"Scope 1, 2, dan 3 pada siklus pelaporan berikutnya (target: FY{reporting_year + 1})."))
     _apply_paragraph_format(p2)
 
-    h5 = doc.add_heading("Sign-off", level=2)
+    h5 = doc.add_heading(t("Sign-off", "Pengesahan"), level=2)
     _style_heading(h5, level=2)
+    name, sign = t("[Name]", "[Nama]"), t("[Signature]", "[Tanda tangan]")
     _add_esg_table(doc, {
-        "headers": ["Role", "Name", "Signature", "Date"],
+        "headers": [t("Role", "Jabatan"), t("Name", "Nama"), t("Signature", "Tanda Tangan"), t("Date", "Tanggal")],
         "rows": [
-            ["President Director / CEO", "[Name]", "[Signature]", f"[DD/MM/{reporting_year + 1}]"],
-            ["Chief Sustainability Officer", "[Name]", "[Signature]", f"[DD/MM/{reporting_year + 1}]"],
-            ["Head of Risk Management", "[Name]", "[Signature]", f"[DD/MM/{reporting_year + 1}]"],
+            [t("President Director / CEO", "Direktur Utama / CEO"), name, sign, date],
+            ["Chief Sustainability Officer", name, sign, date],
+            [t("Head of Risk Management", "Kepala Manajemen Risiko"), name, sign, date],
         ],
     })
 
