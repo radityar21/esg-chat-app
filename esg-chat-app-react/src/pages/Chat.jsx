@@ -312,7 +312,7 @@ export default function Chat({ seed, onSeedUsed }) {
 
       {/* Input */}
       <div className={`p-6 border-t backdrop-blur-sm ${
-        isDark ? 'border-white/[0.06] bg-dark-800/30' : 'border-gray-100 bg-snow/80'
+        isDark ? 'border-white/[0.06] bg-dark-800/30' : 'border-white/70 bg-dark-800/60 backdrop-blur-xl'
       }`}>
         <div className="flex gap-3 max-w-4xl mx-auto">
           <div className="flex-1 relative">

@@ -55,8 +55,8 @@ function AppContent() {
   }
 
   return (
-    <div className="flex h-screen overflow-hidden bg-dark-900">
-      <div className="fixed inset-0 pointer-events-none overflow-hidden">
+    <div className="app-shell flex h-screen overflow-hidden bg-dark-900">
+      <div className="app-glow fixed inset-0 pointer-events-none overflow-hidden">
         <div className="absolute -top-40 -right-40 w-[28rem] h-[28rem] bg-accent-blue/[0.07] rounded-full blur-3xl" />
         <div className="absolute -bottom-40 -left-20 w-[28rem] h-[28rem] bg-accent-teal/[0.06] rounded-full blur-3xl" />
         <div className="absolute top-1/3 left-1/2 w-[34rem] h-[34rem] bg-accent-purple/[0.04] rounded-full blur-3xl" />
