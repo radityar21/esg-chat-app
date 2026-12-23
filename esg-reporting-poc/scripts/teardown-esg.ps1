@@ -139,7 +139,9 @@ if ($inv.CognitoDuplicate) { Write-Host 'Two Cognito pools have the same name. R
 # Nothing of the other environment may depend on what is deleted here
 $deps = @(Test-SharedDependencies $inv)
 Write-Host ''
-if ($deps.Count -eq 0) {
+if ($script:Cfg.IncludeDevEsg) {
+    Write-Host "Shared-dependency check skipped: the other environment ('$($script:Cfg.OtherEnvPattern)') is part of this teardown (-IncludeDevEsg)." -ForegroundColor Yellow
+} elseif ($deps.Count -eq 0) {
     Write-Host "Shared-dependency check: nothing of the other environment ('$($script:Cfg.OtherEnvPattern)') uses the resources to be deleted (Lambda variables and state machine definitions)." -ForegroundColor Green
 } else {
     Write-Host "Shared-dependency check: the other environment ('$($script:Cfg.OtherEnvPattern)') USES resources that this script deletes:" -ForegroundColor Red

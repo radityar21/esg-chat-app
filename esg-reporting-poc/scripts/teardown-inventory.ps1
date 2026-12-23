@@ -45,7 +45,9 @@ $inv = Get-EsgInventory
 Write-InventorySummary $inv
 $deps = @(Test-SharedDependencies $inv)
 Write-Host ''
-if ($deps.Count -eq 0) {
+if ($script:Cfg.IncludeDevEsg) {
+    Write-Host "Shared-dependency check skipped: the other environment ('$($script:Cfg.OtherEnvPattern)') is part of this teardown (-IncludeDevEsg)." -ForegroundColor Yellow
+} elseif ($deps.Count -eq 0) {
     Write-Host "Shared-dependency check: nothing of the other environment ('$($script:Cfg.OtherEnvPattern)') uses the resources to be deleted." -ForegroundColor Green
 } else {
     Write-Host "Shared-dependency check: the other environment ('$($script:Cfg.OtherEnvPattern)') USES resources that would be deleted:" -ForegroundColor Red
