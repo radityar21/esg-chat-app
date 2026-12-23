@@ -491,6 +491,9 @@ contains `dev-esg` (another environment in the same account: its tables, secrets
 but left alone). Before it deletes anything the script reads the Lambda variables and state machine definitions of that environment and
 stops if they use something that would be deleted (for example the Knowledge Base id); `-IgnoreSharedDependencies` overrides this.
 The staging user pool `esg-intelligence-pii-dev` is only deleted when asked for: `-ExtraCognitoPools 'esg-intelligence-pii-dev'`.
+The `dev-esg` environment is deleted as well only on request: `-IncludeDevEsg` (its stack `EsgReportStagingStack` first, its user pool, its buckets
+and every resource whose name contains `dev-esg`). The inventory then shows which stacks own the `dev-esg` functions; a stack that is not
+in the delete list is reported, and `-ExtraStacks <name>` adds it. Give the same flags to the inventory and to the teardown script.
 
 **1. Inventory and configuration backup (read only)**
 ```powershell

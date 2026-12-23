@@ -12,10 +12,17 @@ function Initialize-Esg {
         [string]$ZoneId = 'Z013902239HETS8TYUJPM',
         [string]$DnsRoot = 'esg.tmi.tokaicom-mitra.co.id',
         [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7'),
-        [string[]]$ExtraCognitoPools = @()
+        [string[]]$ExtraCognitoPools = @(),
+        [string[]]$ExtraStacks = @(),
+        [switch]$IncludeDevEsg
     )
     # Stacks in the order they must be deleted (a stack that imports from another goes first)
-    $stacks = @('EsgFrontendStack', 'EsgPiiDevStack', 'EsgPlatformStack', 'EsgDataStack', 'EsgDatabaseStack', 'EsgNetworkStack', 'EsgFoundationStack', 'EsgReportingPocStack')
+    $devStacks = @()
+    if ($IncludeDevEsg) { $devStacks = @('EsgReportStagingStack') }
+    $pools = @('esg-intelligence') + @($ExtraCognitoPools)
+    if ($IncludeDevEsg) { $pools += 'esg-intelligence-dev-esg' }
+    # the other environment's stacks come first: they may depend on ours
+    $stacks = @($ExtraStacks) + $devStacks + @('EsgFrontendStack', 'EsgPiiDevStack', 'EsgPlatformStack', 'EsgDataStack', 'EsgDatabaseStack', 'EsgNetworkStack', 'EsgFoundationStack', 'EsgReportingPocStack')
     $buckets = @('esg-data-raw', 'esg-data-curated', 'esg-data-aggregated', 'esg-output-reports', 'esg-kb-documents', 'esg-athena-results') | ForEach-Object { "$_-$Account" }
     $logPrefixes = @('/aws/lambda/esg-', '/aws/bedrock-agentcore/runtimes/esg_') + @($stacks | ForEach-Object { "/aws/lambda/$_-" })
     $script:Cfg = @{
@@ -26,8 +33,9 @@ function Initialize-Esg {
         AmplifyAppIds    = @($AmplifyAppIds)
         Stacks           = $stacks
         Buckets          = @($buckets)
-        PoolNames        = @('esg-intelligence') + @($ExtraCognitoPools)
-        OtherEnvPattern  = 'dev-esg'                         # another environment in the same account: never touched
+        PoolNames        = @($pools)
+        OtherEnvPattern  = 'dev-esg'                         # another environment in the same account
+        IncludeDevEsg    = [bool]$IncludeDevEsg              # false: it is never touched; true: it is deleted too (-IncludeDevEsg)
         GlueDatabases    = @('esg_raw', 'esg_curated', 'esg_aggregated')
         ProtectedSecrets = @('esg/amplify-github-token')   # input credential for the Amplify stack, not created by any stack
         LogPrefixes      = @($logPrefixes)
@@ -58,6 +66,7 @@ function Invoke-Aws {
 function Test-OtherEnv {
     # true for names of the other environment ('dev-esg'): its tables, secrets, functions, log groups... are not ours
     param([string]$Name)
+    if ($script:Cfg.IncludeDevEsg) { return $false }   # included on request: then it is simply part of the ESG resources
     return ($Name -match [regex]::Escape($script:Cfg.OtherEnvPattern))
 }
 
@@ -169,8 +178,10 @@ function Get-EsgInventory {
     $r = Invoke-Aws @('s3api', 'list-buckets')
     if ($script:AwsError) { Fail 's3' $true }
     $bk = @(Get-List $r 'Buckets' | ForEach-Object { $_.Name })
-    $inv.Buckets = @($bk | Where-Object { $c.Buckets -contains $_ })
-    $inv.BucketsNotTouched = @($bk | Where-Object { $_ -like 'esg-*' -and ($c.Buckets -notcontains $_) })
+    $devBuckets = @()
+    if ($c.IncludeDevEsg) { $devBuckets = @($bk | Where-Object { ($_ -like 'esg-*') -and ($_ -match [regex]::Escape($c.OtherEnvPattern)) }) }
+    $inv.Buckets = @($bk | Where-Object { ($c.Buckets -contains $_) -or ($devBuckets -contains $_) })
+    $inv.BucketsNotTouched = @($bk | Where-Object { $_ -like 'esg-*' -and ($c.Buckets -notcontains $_) -and ($devBuckets -notcontains $_) })
     $r = Invoke-Aws @('s3vectors', 'list-vector-buckets')
     if ($script:AwsError) { Fail 's3vectors' $false }
     $inv.VectorBuckets = @(Get-List $r 'vectorBuckets' | Where-Object { ($_.vectorBucketName -like 'esg-*') -and (Keep 'vector bucket' $_.vectorBucketName) } | ForEach-Object { $_.vectorBucketName })
@@ -197,6 +208,18 @@ function Get-EsgInventory {
     $fns = @(Get-List (Invoke-Aws @('lambda', 'list-functions')) 'Functions' | Where-Object { ($_.FunctionName -like 'esg-*') -or ($_.FunctionName -match $stackPrefix) })
     $inv.LambdaFunctions = @($fns | Where-Object { Keep 'lambda' $_.FunctionName } | ForEach-Object { $_.FunctionName })
     $inv.OtherEnvLambdas = @($fns | Where-Object { Test-OtherEnv $_.FunctionName } | ForEach-Object { $_.FunctionName })
+    # which CloudFormation stacks own the dev-esg functions (so none is forgotten when they are deleted on request)
+    $owners = @()
+    if ($c.IncludeDevEsg) {
+        foreach ($f in @($fns | Where-Object { $_.FunctionName -match [regex]::Escape($c.OtherEnvPattern) })) {
+            $g = Invoke-Aws @('lambda', 'get-function', '--function-name', $f.FunctionName)
+            $t = $null
+            if (-not $script:AwsError -and $g.Tags) { $t = $g.Tags.'aws:cloudformation:stack-name' }
+            if ($t) { $owners += $t }
+        }
+    }
+    $inv.DevEsgOwnerStacks = @($owners | Select-Object -Unique)
+    $inv.DevEsgOwnerStacksMissing = @($inv.DevEsgOwnerStacks | Where-Object { $c.Stacks -notcontains $_ })
     $inv.LambdaLayers = @(Get-List (Invoke-Aws @('lambda', 'list-layers')) 'Layers' | Where-Object { ($_.LayerName -like 'esg-*') -and (Keep 'layer' $_.LayerName) } | ForEach-Object { $_.LayerName })
     $sms = @(Get-List (Invoke-Aws @('stepfunctions', 'list-state-machines')) 'stateMachines' | Where-Object { $_.name -like 'esg*' })
     $inv.StateMachines = @($sms | Where-Object { Keep 'state machine' $_.name } | ForEach-Object { $_.name })
@@ -262,7 +285,16 @@ function Write-InventorySummary {
     Line 'AgentCore runtimes' $Inv.AgentRuntimes
     Line 'HTTP APIs' @($Inv.Apis | ForEach-Object { "$($_.Name) ($($_.Id))" })
     Line 'VPCs' $Inv.Vpcs
+    if ($script:Cfg.IncludeDevEsg) {
+        Write-Host ("  dev-esg included on request. Stacks that own dev-esg functions: {0}" -f ((@($Inv.DevEsgOwnerStacks) -join ', ')))
+        if (@($Inv.DevEsgOwnerStacksMissing).Count) {
+            Write-Host ("  ! owned by stacks that are NOT in the delete list: {0}. Add them with -ExtraStacks if they are ESG only; otherwise their resources stay." -f (@($Inv.DevEsgOwnerStacksMissing) -join ', ')) -ForegroundColor Yellow
+        }
+    }
     Write-Host 'NOT touched:' -ForegroundColor Green
+    $ownIds = @($script:Cfg.AmplifyAppIds)
+    $otherApps = @($Inv.AmplifyAllApps | Where-Object { $ownIds -notcontains $_.Id } | ForEach-Object { "$($_.Name) ($($_.Id))" })
+    if ($otherApps.Count) { Write-Host ("  Other Amplify apps in the account: {0}" -f ($otherApps -join ', ')) }
     if (@($Inv.OtherEnv).Count) {
         Write-Host ("  Other environment ('{0}'): {1} resources found and left alone, for example:" -f $script:Cfg.OtherEnvPattern, @($Inv.OtherEnv).Count)
         @($Inv.OtherEnv | Select-Object -First 8) | ForEach-Object { Write-Host "    $_" }

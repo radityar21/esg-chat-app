@@ -24,12 +24,14 @@ param(
     [string]$DnsRoot = 'esg.tmi.tokaicom-mitra.co.id',
     [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7'),
     [string[]]$ExtraCognitoPools = @(),
+    [string[]]$ExtraStacks = @(),
+    [switch]$IncludeDevEsg,
     [string]$OutDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'esg-aws.ps1')
-Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds -ExtraCognitoPools $ExtraCognitoPools
+Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds -ExtraCognitoPools $ExtraCognitoPools -ExtraStacks $ExtraStacks -IncludeDevEsg:$IncludeDevEsg
 
 if (-not $OutDir) {
     $home1 = $env:USERPROFILE

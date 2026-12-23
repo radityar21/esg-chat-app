@@ -21,6 +21,8 @@
   (scripts\esg-aws.ps1), everything whose name contains 'dev-esg' (another environment in the same account), the CDK bootstrap,
   everything else in the account. Before deleting it checks that nothing of that other environment uses what is deleted.
   Extra Cognito pools to delete (for example the staging pool): -ExtraCognitoPools 'esg-intelligence-pii-dev'.
+  The dev-esg environment is deleted too only with -IncludeDevEsg (its stack EsgReportStagingStack, its user pool and buckets, and every
+  resource whose name contains 'dev-esg'); -ExtraStacks adds more stacks to the delete list.
   The secret esg/amplify-github-token (input for the Amplify stack) is kept unless -IncludeGithubToken is given.
 
 .PARAMETER Yes
@@ -38,12 +40,14 @@ param(
     [string]$DnsRoot = 'esg.tmi.tokaicom-mitra.co.id',
     [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7'),
     [string[]]$ExtraCognitoPools = @(),
+    [string[]]$ExtraStacks = @(),
+    [switch]$IncludeDevEsg,
     [switch]$IgnoreSharedDependencies
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'esg-aws.ps1')
-Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds -ExtraCognitoPools $ExtraCognitoPools
+Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds -ExtraCognitoPools $ExtraCognitoPools -ExtraStacks $ExtraStacks -IncludeDevEsg:$IncludeDevEsg
 if ($IncludeGithubToken) { $script:Cfg.ProtectedSecrets = @() }
 
 $script:Failures = New-Object System.Collections.ArrayList
