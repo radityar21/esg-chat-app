@@ -14,6 +14,7 @@ function Initialize-Esg {
         [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7'),
         [string[]]$ExtraCognitoPools = @(),
         [string[]]$ExtraStacks = @(),
+        [string[]]$ExtraIamRoles = @(),
         [switch]$IncludeDevEsg
     )
     # Stacks in the order they must be deleted (a stack that imports from another goes first)
@@ -34,6 +35,7 @@ function Initialize-Esg {
         Stacks           = $stacks
         Buckets          = @($buckets)
         PoolNames        = @($pools)
+        ExtraIamRoles    = @($ExtraIamRoles)
         OtherEnvPattern  = 'dev-esg'                         # another environment in the same account
         IncludeDevEsg    = [bool]$IncludeDevEsg              # false: it is never touched; true: it is deleted too (-IncludeDevEsg)
         GlueDatabases    = @('esg_raw', 'esg_curated', 'esg_aggregated')
@@ -223,6 +225,7 @@ function Get-EsgInventory {
     $inv.LambdaLayers = @(Get-List (Invoke-Aws @('lambda', 'list-layers')) 'Layers' | Where-Object { ($_.LayerName -like 'esg-*') -and (Keep 'layer' $_.LayerName) } | ForEach-Object { $_.LayerName })
     $sms = @(Get-List (Invoke-Aws @('stepfunctions', 'list-state-machines')) 'stateMachines' | Where-Object { $_.name -like 'esg*' })
     $inv.StateMachines = @($sms | Where-Object { Keep 'state machine' $_.name } | ForEach-Object { $_.name })
+    $inv.StateMachineArns = @($sms | Where-Object { -not (Test-OtherEnv $_.name) } | ForEach-Object { $_.stateMachineArn })
     $inv.OtherEnvStateMachineArns = @($sms | Where-Object { Test-OtherEnv $_.name } | ForEach-Object { $_.stateMachineArn })
     $kbs = @(Get-List (Invoke-Aws @('bedrock-agent', 'list-knowledge-bases')) 'knowledgeBaseSummaries' | Where-Object { ($_.name -like 'esg*') -and (Keep 'knowledge base' $_.name) })
     $inv.KnowledgeBases = @($kbs | ForEach-Object { $_.name })
@@ -245,6 +248,38 @@ function Get-EsgInventory {
     }
     $inv.LogGroups = @($lg | Select-Object -Unique | Where-Object { Keep 'log group' $_ })
     $inv.OtherEnv = @($other | Select-Object -Unique)
+
+    # IAM roles to delete: the ones you name, plus the dev-esg ones when dev-esg is included (a stack's own roles carry the stack name)
+    $rr = Invoke-Aws @('iam', 'list-roles')
+    if ($script:AwsError) { Fail 'iam' $false }
+    $roleNames = @(Get-List $rr 'Roles' | ForEach-Object { $_.RoleName })
+    $inv.IamRoles = @($roleNames | Where-Object {
+            ($c.ExtraIamRoles -contains $_) -or ($c.IncludeDevEsg -and ($_ -match [regex]::Escape($c.OtherEnvPattern)) -and ($_ -notmatch $stackPrefix))
+        })
+
+    # Sweep: things NAMED like ESG that this script does not delete (read only; to review). Stack-owned names are skipped.
+    $sweep = [ordered]@{}
+    function Sweep($label, $names) {
+        $v = @($names | Where-Object { $_ -and ("$_" -match 'esg') -and ("$_" -notmatch $stackPrefix) } | Select-Object -Unique)
+        if ($v.Count -gt 0) { $sweep[$label] = $v }
+    }
+    Sweep 'IAM roles (not stack-owned)' @($roleNames | Where-Object { ($inv.IamRoles -notcontains $_) -and ($_ -notlike 'AWSReservedSSO*') -and ($_ -notlike 'AWSServiceRole*') })
+    Sweep 'IAM customer policies' @(Get-List (Invoke-Aws @('iam', 'list-policies', '--scope', 'Local')) 'Policies' | ForEach-Object { $_.PolicyName })
+    Sweep 'SSM parameters' @(Get-List (Invoke-Aws @('ssm', 'describe-parameters')) 'Parameters' | ForEach-Object { $_.Name })
+    Sweep 'CloudWatch alarms' @(Get-List (Invoke-Aws @('cloudwatch', 'describe-alarms')) 'MetricAlarms' | ForEach-Object { $_.AlarmName })
+    Sweep 'CloudWatch dashboards' @(Get-List (Invoke-Aws @('cloudwatch', 'list-dashboards')) 'DashboardEntries' | ForEach-Object { $_.DashboardName })
+    Sweep 'SNS topics' @(Get-List (Invoke-Aws @('sns', 'list-topics')) 'Topics' | ForEach-Object { $_.TopicArn })
+    Sweep 'EventBridge rules' @(Get-List (Invoke-Aws @('events', 'list-rules')) 'Rules' | ForEach-Object { $_.Name })
+    Sweep 'ECR repositories' @(Get-List (Invoke-Aws @('ecr', 'describe-repositories')) 'repositories' | ForEach-Object { $_.repositoryName })
+    Sweep 'KMS aliases' @(Get-List (Invoke-Aws @('kms', 'list-aliases')) 'Aliases' | ForEach-Object { $_.AliasName })
+    Sweep 'Bedrock agents' @(Get-List (Invoke-Aws @('bedrock-agent', 'list-agents')) 'agentSummaries' | ForEach-Object { $_.agentName })
+    Sweep 'OpenSearch Serverless collections' @(Get-List (Invoke-Aws @('opensearchserverless', 'list-collections')) 'collectionSummaries' | ForEach-Object { $_.name })
+    Sweep 'REST APIs' @(Get-List (Invoke-Aws @('apigateway', 'get-rest-apis')) 'items' | ForEach-Object { $_.name })
+    Sweep 'Glue connections' @(Get-List (Invoke-Aws @('glue', 'get-connections')) 'ConnectionList' | ForEach-Object { $_.Name })
+    Sweep 'Glue crawlers' @(Get-List (Invoke-Aws @('glue', 'get-crawlers')) 'Crawlers' | ForEach-Object { $_.Name })
+    Sweep 'ACM certificates' @(Get-List (Invoke-Aws @('acm', 'list-certificates')) 'CertificateSummaryList' | ForEach-Object { $_.DomainName })
+    Sweep 'SQS queues' @(Get-List (Invoke-Aws @('sqs', 'list-queues')) 'QueueUrls')
+    $inv.Sweep = $sweep
 
     $inv.Notes = @($notes)
     $inv.CoreFailures = @($core)
@@ -275,6 +310,7 @@ function Write-InventorySummary {
     Line 'RDS instances' @($Inv.RdsInstances | ForEach-Object { "$($_.Id) protection=$($_.DeletionProtection)" })
     Line 'RDS manual snapshots' $Inv.RdsSnapshots
     Line 'Log groups' $Inv.LogGroups
+    Line 'IAM roles (not owned by a stack)' $Inv.IamRoles
     Write-Host 'Deleted together with their stacks (listed for information):' -ForegroundColor Cyan
     Line 'Lambda functions' $Inv.LambdaFunctions
     Line 'Glue jobs' $Inv.GlueJobs
@@ -290,6 +326,10 @@ function Write-InventorySummary {
         if (@($Inv.DevEsgOwnerStacksMissing).Count) {
             Write-Host ("  ! owned by stacks that are NOT in the delete list: {0}. Add them with -ExtraStacks if they are ESG only; otherwise their resources stay." -f (@($Inv.DevEsgOwnerStacksMissing) -join ', ')) -ForegroundColor Yellow
         }
+    }
+    if ($Inv.Sweep -and $Inv.Sweep.Count -gt 0) {
+        Write-Host 'Named like ESG but NOT deleted by this script (review; none of these are touched):' -ForegroundColor Yellow
+        foreach ($k in $Inv.Sweep.Keys) { Write-Host ("  {0,-34} {1}" -f $k, ((@($Inv.Sweep[$k]) | Select-Object -First 10) -join ', ')) -ForegroundColor Yellow }
     }
     Write-Host 'NOT touched:' -ForegroundColor Green
     $ownIds = @($script:Cfg.AmplifyAppIds)

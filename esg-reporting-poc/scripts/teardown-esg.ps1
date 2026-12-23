@@ -21,6 +21,8 @@
   (scripts\esg-aws.ps1), everything whose name contains 'dev-esg' (another environment in the same account), the CDK bootstrap,
   everything else in the account. Before deleting it checks that nothing of that other environment uses what is deleted.
   Extra Cognito pools to delete (for example the staging pool): -ExtraCognitoPools 'esg-intelligence-pii-dev'.
+  IAM roles that no stack owns are deleted only when named: -ExtraIamRoles 'RoleName' (with -IncludeDevEsg every role whose name contains
+  'dev-esg' and that is not a stack's own role is included). The summary lists other ESG-named things that are NOT deleted, for review.
   The dev-esg environment is deleted too only with -IncludeDevEsg (its stack EsgReportStagingStack, its user pool and buckets, and every
   resource whose name contains 'dev-esg'); -ExtraStacks adds more stacks to the delete list.
   The secret esg/amplify-github-token (input for the Amplify stack) is kept unless -IncludeGithubToken is given.
@@ -41,13 +43,14 @@ param(
     [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7'),
     [string[]]$ExtraCognitoPools = @(),
     [string[]]$ExtraStacks = @(),
+    [string[]]$ExtraIamRoles = @(),
     [switch]$IncludeDevEsg,
     [switch]$IgnoreSharedDependencies
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'esg-aws.ps1')
-Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds -ExtraCognitoPools $ExtraCognitoPools -ExtraStacks $ExtraStacks -IncludeDevEsg:$IncludeDevEsg
+Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds -ExtraCognitoPools $ExtraCognitoPools -ExtraStacks $ExtraStacks -ExtraIamRoles $ExtraIamRoles -IncludeDevEsg:$IncludeDevEsg
 if ($IncludeGithubToken) { $script:Cfg.ProtectedSecrets = @() }
 
 $script:Failures = New-Object System.Collections.ArrayList
@@ -107,6 +110,21 @@ function Remove-BucketContents {
     foreach ($u in @($mp.Uploads)) {
         if ($u) { [void](Invoke-Aws @('s3api', 'abort-multipart-upload', '--bucket', $Bucket, '--key', $u.Key, '--upload-id', $u.UploadId)) }
     }
+}
+
+function Remove-IamRoleSteps {
+    # Detaches and deletes what a role carries, then the role. Only for roles named in the plan.
+    param([string]$Role)
+    $att = Get-List (Invoke-Aws @('iam', 'list-attached-role-policies', '--role-name', $Role)) 'AttachedPolicies'
+    foreach ($p in $att) { [void](Invoke-Step @('iam', 'detach-role-policy', '--role-name', $Role, '--policy-arn', $p.PolicyArn)) }
+    $inl = Get-List (Invoke-Aws @('iam', 'list-role-policies', '--role-name', $Role)) 'PolicyNames'
+    foreach ($n in $inl) { [void](Invoke-Step @('iam', 'delete-role-policy', '--role-name', $Role, '--policy-name', $n)) }
+    $ips = Get-List (Invoke-Aws @('iam', 'list-instance-profiles-for-role', '--role-name', $Role)) 'InstanceProfiles'
+    foreach ($ip in $ips) {
+        [void](Invoke-Step @('iam', 'remove-role-from-instance-profile', '--instance-profile-name', $ip.InstanceProfileName, '--role-name', $Role))
+        [void](Invoke-Step @('iam', 'delete-instance-profile', '--instance-profile-name', $ip.InstanceProfileName))
+    }
+    [void](Invoke-Step @('iam', 'delete-role', '--role-name', $Role))
 }
 
 function Wait-StackDeleted {
@@ -216,6 +234,8 @@ $lines += @($inv2.Secrets | ForEach-Object { "Secret $($_.Name) (no recovery win
 $lines += @($inv2.GlueDatabases | ForEach-Object { "Glue database $_ with its tables" })
 $lines += @($inv2.LambdaLayers | ForEach-Object { "Lambda layer $_ (all versions)" })
 $lines += @($inv2.LogGroups | ForEach-Object { "Log group $_" })
+$lines += @($inv2.IamRoles | ForEach-Object { "IAM role $_ (policies detached first)" })
+$lines += 'Anything of these kinds that is still there after the stacks are gone (and is named in the ESG lists above): state machines, HTTP APIs, Lambda functions'
 Confirm-Phase '4/5 Resources that CloudFormation keeps' $lines
 
 foreach ($b in $inv2.Buckets) {
@@ -243,6 +263,13 @@ foreach ($l in $inv2.LambdaLayers) {
     foreach ($v in $vs) { [void](Invoke-Step @('lambda', 'delete-layer-version', '--layer-name', $l, '--version-number', "$($v.Version)")) }
 }
 foreach ($lg in $inv2.LogGroups) { [void](Invoke-Step @('logs', 'delete-log-group', '--log-group-name', $lg)) }
+foreach ($role in $inv2.IamRoles) { Write-Host "  -- IAM role $role" -ForegroundColor Cyan; Remove-IamRoleSteps $role }
+if ($Execute) {
+    # Not owned by a stack (or left behind by one): delete what the fresh read still finds under the ESG names
+    foreach ($arn in $inv2.StateMachineArns) { [void](Invoke-Step @('stepfunctions', 'delete-state-machine', '--state-machine-arn', $arn)) }
+    foreach ($api in $inv2.Apis) { [void](Invoke-Step @('apigatewayv2', 'delete-api', '--api-id', $api.Id)) }
+    foreach ($fn in $inv2.LambdaFunctions) { [void](Invoke-Step @('lambda', 'delete-function', '--function-name', $fn)) }
+}
 Stop-OnFailure 'retained resources'
 
 # ---- phase 5: verification ----------------------------------------------------------------------------------------------------

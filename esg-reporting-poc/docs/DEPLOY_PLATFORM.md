@@ -494,6 +494,11 @@ The staging user pool `esg-intelligence-pii-dev` is only deleted when asked for:
 The `dev-esg` environment is deleted as well only on request: `-IncludeDevEsg` (its stack `EsgReportStagingStack` first, its user pool, its buckets
 and every resource whose name contains `dev-esg`). The inventory then shows which stacks own the `dev-esg` functions; a stack that is not
 in the delete list is reported, and `-ExtraStacks <name>` adds it. Give the same flags to the inventory and to the teardown script.
+IAM roles that no stack owns (a stack's own roles carry the stack name and go with it) are deleted only when named: `-ExtraIamRoles 'RoleName'`;
+with `-IncludeDevEsg` every such role whose name contains `dev-esg` is included. After the stacks, phase 4 also deletes ESG-named state machines,
+HTTP APIs and Lambda functions that are still there (resources that were created outside CloudFormation). The summary also lists other
+ESG-named things the script does not delete (IAM policies, SSM parameters, alarms, SNS topics, EventBridge rules, ECR repositories, KMS aliases, Bedrock
+agents, OpenSearch Serverless collections, REST APIs, Glue connections and crawlers, ACM certificates, SQS queues) so that nothing is left unnoticed.
 
 **1. Inventory and configuration backup (read only)**
 ```powershell
