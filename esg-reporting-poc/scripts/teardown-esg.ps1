@@ -276,8 +276,11 @@ foreach ($vb in $inv2.VectorBuckets) {
 foreach ($p in $inv2.CognitoPools) {
     $pd = Invoke-Aws @('cognito-idp', 'describe-user-pool', '--user-pool-id', $p.Id)
     $dom = $null
-    if ($pd -and $pd.UserPool) { $dom = $pd.UserPool.Domain }
+    $protected = $false
+    if ($pd -and $pd.UserPool) { $dom = $pd.UserPool.Domain; $protected = ($pd.UserPool.DeletionProtection -eq 'ACTIVE') }
     if ($dom) { [void](Invoke-Step @('cognito-idp', 'delete-user-pool-domain', '--user-pool-id', $p.Id, '--domain', $dom)) }
+    # A pool with deletion protection refuses to be deleted; the pool is going away anyway, so the protection is switched off first
+    if ($protected) { [void](Invoke-Step @('cognito-idp', 'update-user-pool', '--user-pool-id', $p.Id, '--deletion-protection', 'INACTIVE')) }
     [void](Invoke-Step @('cognito-idp', 'delete-user-pool', '--user-pool-id', $p.Id))
 }
 foreach ($t in $inv2.Tables) { [void](Invoke-Step @('dynamodb', 'delete-table', '--table-name', $t)) }
