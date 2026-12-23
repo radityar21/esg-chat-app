@@ -15,8 +15,81 @@ The data is synthetic and belongs to a fictional bank, **Bank Nusantara Sejahter
 | Details of the agent and the self-correction loop | [`esg-reporting-poc/docs/AGENTCORE_ORCHESTRATION.md`](esg-reporting-poc/docs/AGENTCORE_ORCHESTRATION.md) |
 | Frontend details | [`esg-chat-app-react/README.md`](esg-chat-app-react/README.md) |
 
-Live app: `https://main-agentcore.d2uq0q63fonlj3.amplifyapp.com` (sign-in required). Branch `main-agentcore` is
+App address: `https://esg.tmi.tokaicom-mitra.co.id` (sign-in required) once the stacks below are deployed. Branch `main-agentcore` is
 production: every push to it rebuilds the frontend. **Do not use or change `main-workflow`.**
+
+---
+
+## Deploy again from zero (read this first)
+
+The whole ESG environment can be deleted and created again from this repository. Everything that used to be set by hand
+in a console is code now: the Amplify app, its variables and custom domain (`EsgFrontendStack`), the CORS and sign-in
+addresses (taken from `appUrl`). Only the two things below are not code.
+
+**Not in code, so do them yourself**
+1. Tools, AWS sign-in, Bedrock model access, `cdk bootstrap`: [`DEPLOY_PLATFORM.md`, section 1 and 2](esg-reporting-poc/docs/DEPLOY_PLATFORM.md). The CDK bootstrap and the Bedrock model access are not deleted by the teardown.
+2. A GitHub token for Amplify, stored once as a secret (scopes `repo` and `admin:repo_hook`; the account must be admin of the repository):
+   ```powershell
+   $tok = Read-Host "GitHub token"
+   aws secretsmanager create-secret --name esg/amplify-github-token --secret-string $tok --region us-east-1
+   ```
+   The teardown keeps this secret (use `-IncludeGithubToken` to delete it as well).
+
+**Deploy, in this order** (PowerShell, from the repository root `esg-chat-app\`; about 1.5 hours, most of it waiting)
+```powershell
+$ACCT   = "061039769766"
+$DOMAIN = "esg.tmi.tokaicom-mitra.co.id"
+$APP    = "https://$DOMAIN"                                  # the app address, also the CORS and sign-in address
+$REPO   = "https://github.com/radityar21/esg-chat-app"       # the repository Amplify builds (see the teardown backup: amplify-<id>.json, field repository)
+$SYNC   = "arn:aws:states:us-east-1:${ACCT}:stateMachine:ESGDataSyncStateMachine"
+$CDKOUT = "$env:USERPROFILE\Downloads\cdkout-esg"
+
+git pull origin main-agentcore
+cd esg-reporting-poc
+.\infra\.venv\Scripts\Activate.ps1
+python scripts\build_all.py                                  # continue only if the last line is: all artifacts ready
+cd infra
+
+# 1. Foundation (buckets, Glue, Athena, Knowledge Base)
+cdk deploy EsgFoundationStack --app "python app.py" -c appUrl=$APP --output $CDKOUT
+cd ..
+python scripts\apply_ddl.py                                  # Glue databases and Athena tables
+
+# 2. Knowledge Base documents (your local copy of ESG Document\) and the prompts and templates
+$f  = aws cloudformation describe-stacks --stack-name EsgFoundationStack --query "Stacks[0].Outputs" | ConvertFrom-Json
+$KB = ($f | ? OutputKey -eq KnowledgeBaseId).OutputValue
+$DS = ($f | ? OutputKey -eq KnowledgeBaseDataSourceId).OutputValue
+python scripts\upload_kb_documents.py --kb-id $KB --data-source-id $DS
+
+# 3. Network, database, data (source database with synthetic data)
+aws s3 cp data\seed\rds "s3://esg-data-raw-$ACCT/seed/rds/" --recursive
+cd infra
+cdk deploy EsgNetworkStack EsgDatabaseStack EsgDataStack --app "python app.py" -c appUrl=$APP --output $CDKOUT
+cd ..
+# create the schema and load the data: DEPLOY_PLATFORM.md section 6.2 (two aws lambda invoke calls)
+
+# 4. Platform (API, sign-in, agent) and frontend (Amplify app, variables, domain) in one deploy
+cd infra
+cdk deploy EsgPlatformStack EsgFrontendStack --app "python app.py" -c appUrl=$APP -c amplifyRepo=$REPO -c customDomain=$DOMAIN --output $CDKOUT
+cd ..
+
+# 5. DNS records for the domain, then the first frontend build
+.\scripts\esg-dns.ps1                                        # writes the Route 53 records and waits until Amplify says AVAILABLE
+$appId = aws amplify list-apps --query "apps[?name=='esg-intelligence'].appId | [0]" --output text
+aws amplify start-job --app-id $appId --branch-name main-agentcore --job-type RELEASE
+```
+Then: first data load and the first user ([`DEPLOY_PLATFORM.md`, sections 6.3, 8 and 10](esg-reporting-poc/docs/DEPLOY_PLATFORM.md)).
+The Cognito user pool, the API address and the app client are new after every re-create. The frontend picks them up by
+itself (the `VITE_*` variables are set by `EsgFrontendStack`); users and report history are not restored.
+
+**Delete everything ESG** (two scripts, nothing else in the account is touched; details in [`DEPLOY_PLATFORM.md`, section 13](esg-reporting-poc/docs/DEPLOY_PLATFORM.md))
+```powershell
+cd esg-reporting-poc
+.\infra\.venv\Scripts\Activate.ps1 ; Set-ExecutionPolicy -Scope Process Bypass
+.\scripts\teardown-inventory.ps1                  # read only: lists what exists and saves the configuration to Downloads\esg-teardown-<time>
+.\scripts\teardown-esg.ps1 -BackupDir "<that folder>"            # dry run: prints every command, deletes nothing
+.\scripts\teardown-esg.ps1 -BackupDir "<that folder>" -Execute   # asks YES before each of the 5 phases
+```
 
 ---
 

@@ -1,0 +1,255 @@
+<#
+.SYNOPSIS
+  Deletes every ESG resource in the account (and only those). DRY RUN unless -Execute is given.
+
+.DESCRIPTION
+  Step 2 of the teardown. Run scripts\teardown-inventory.ps1 first: this script refuses to delete anything without the
+  BACKUP_OK.txt that the inventory writes, and it re-reads AWS itself so that what it deletes is what you saw.
+
+  Phases (each asks you to type YES before it changes anything):
+    1  Amplify custom domains and the ESG Route 53 records (only names under esg.tmi.tokaicom-mitra.co.id)
+    2  Amplify apps (production app and the staging app)
+    3  CloudFormation stacks, in dependency order (RDS deletion protection is switched off, its final snapshot is removed)
+    4  What CloudFormation keeps on purpose: S3 buckets with all versions, the Cognito pool, DynamoDB tables, secrets
+       (no recovery window), Glue databases, log groups, the S3 Vectors bucket, layer versions
+    5  Verification: lists anything ESG that is still there
+
+  Dry run (default):   .\scripts\teardown-esg.ps1 -BackupDir "$env:USERPROFILE\Downloads\esg-teardown-20261203-101500"
+  Really delete:       .\scripts\teardown-esg.ps1 -BackupDir "<same folder>" -Execute
+
+  Never touched: the hosted zone and its other records, Cognito pools and stacks that are not in the allow-list
+  (scripts\esg-aws.ps1), the CDK bootstrap, everything else in the account.
+  The secret esg/amplify-github-token (input for the Amplify stack) is kept unless -IncludeGithubToken is given.
+
+.PARAMETER Yes
+  Skips the YES prompts. For automated tests only; do not use it by hand.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$BackupDir,
+    [switch]$Execute,
+    [switch]$IncludeGithubToken,
+    [switch]$Yes,
+    [string]$Account = '061039769766',
+    [string]$Region = 'us-east-1',
+    [string]$ZoneId = 'Z013902239HETS8TYUJPM',
+    [string]$DnsRoot = 'esg.tmi.tokaicom-mitra.co.id',
+    [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7')
+)
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'esg-aws.ps1')
+Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds
+if ($IncludeGithubToken) { $script:Cfg.ProtectedSecrets = @() }
+
+$script:Failures = New-Object System.Collections.ArrayList
+
+# ---- helpers -------------------------------------------------------------------------------------------------------
+function Confirm-Phase {
+    param([string]$Title, [string[]]$Lines)
+    Write-Host ''
+    Write-Host "== $Title" -ForegroundColor Cyan
+    foreach ($l in $Lines) { Write-Host "   $l" }
+    if (-not $Execute) { Write-Host '   (dry run: nothing is changed)' -ForegroundColor DarkGray; return }
+    if ($Yes) { return }
+    $a = Read-Host '   Type YES to run this phase (anything else stops the script)'
+    if ($a -cne 'YES') { Write-Host 'Stopped. Nothing further was changed.' -ForegroundColor Yellow; exit 2 }
+}
+
+function Invoke-Step {
+    # One deleting call. Dry run only prints it.
+    param([string[]]$CliArgs)
+    if (-not $Execute) { Write-Host ('   [dry-run] aws ' + ($CliArgs -join ' ')) -ForegroundColor DarkGray; return $true }
+    Write-Host ('   aws ' + ($CliArgs -join ' '))
+    [void](Invoke-Aws $CliArgs)
+    if ($script:AwsError) {
+        Write-Host "     FAILED: $($script:AwsError)" -ForegroundColor Red
+        [void]$script:Failures.Add(($CliArgs -join ' ') + " :: " + $script:AwsError)
+        return $false
+    }
+    return $true
+}
+
+function Stop-OnFailure {
+    param([string]$Phase)
+    if ($script:Failures.Count -gt 0) {
+        Write-Host ''
+        Write-Host "Phase '$Phase' had $($script:Failures.Count) failure(s). Stopping so you can look at them:" -ForegroundColor Red
+        $script:Failures | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+        Write-Host 'Fix the cause and run the script again: it re-reads AWS and continues with what is left.' -ForegroundColor Red
+        exit 1
+    }
+}
+
+function Remove-BucketContents {
+    param([string]$Bucket)
+    for ($i = 0; $i -lt 5000; $i++) {
+        $r = Invoke-Aws @('s3api', 'list-object-versions', '--bucket', $Bucket, '--max-items', '500')
+        if ($script:AwsError) { throw "list-object-versions $Bucket : $($script:AwsError)" }
+        $objs = @()
+        foreach ($v in @($r.Versions)) { if ($v) { $objs += @{ Key = $v.Key; VersionId = $v.VersionId } } }
+        foreach ($v in @($r.DeleteMarkers)) { if ($v) { $objs += @{ Key = $v.Key; VersionId = $v.VersionId } } }
+        if ($objs.Count -eq 0) { break }
+        $f = New-TempJson @{ Objects = $objs; Quiet = $true }
+        [void](Invoke-Aws @('s3api', 'delete-objects', '--bucket', $Bucket, '--delete', "file://$f"))
+        Remove-Item $f -ErrorAction SilentlyContinue
+        if ($script:AwsError) { throw "delete-objects $Bucket : $($script:AwsError)" }
+    }
+    $mp = Invoke-Aws @('s3api', 'list-multipart-uploads', '--bucket', $Bucket)
+    foreach ($u in @($mp.Uploads)) {
+        if ($u) { [void](Invoke-Aws @('s3api', 'abort-multipart-upload', '--bucket', $Bucket, '--key', $u.Key, '--upload-id', $u.UploadId)) }
+    }
+}
+
+function Wait-StackDeleted {
+    param([string]$Name)
+    [void](Invoke-Aws @('cloudformation', 'wait', 'stack-delete-complete', '--stack-name', $Name))
+    if ($script:AwsError) {
+        $ev = Invoke-Aws @('cloudformation', 'describe-stack-events', '--stack-name', $Name, '--max-items', '40')
+        $bad = @(Get-List $ev 'StackEvents' | Where-Object { $_.ResourceStatus -like '*FAILED*' } | Select-Object -First 5 | ForEach-Object { "$($_.LogicalResourceId): $($_.ResourceStatusReason)" })
+        [void]$script:Failures.Add("stack $Name did not delete. " + ($bad -join ' | '))
+        return $false
+    }
+    return $true
+}
+
+# ---- preflight --------------------------------------------------------------------------------------------------------
+if (-not (Test-Path (Join-Path $BackupDir 'BACKUP_OK.txt'))) {
+    Write-Host "No BACKUP_OK.txt in '$BackupDir'. Run scripts\teardown-inventory.ps1 first and use the folder it prints." -ForegroundColor Red
+    exit 1
+}
+if ($Execute) {
+    Write-Host 'EXECUTE mode: resources WILL be deleted.' -ForegroundColor Red
+} else {
+    Write-Host 'DRY RUN: nothing is deleted. Add -Execute to delete for real.' -ForegroundColor Green
+}
+$inv = Get-EsgInventory
+Write-InventorySummary $inv
+if (@($inv.CoreFailures).Count -gt 0) { Write-Host 'Discovery failed for: ' (@($inv.CoreFailures) -join ', ') -ForegroundColor Red; exit 1 }
+if (@($inv.CognitoPools).Count -gt 1) { Write-Host "More than one Cognito pool is named '$($script:Cfg.PoolName)'. Resolve this by hand first." -ForegroundColor Red; exit 1 }
+
+# ---- phase 1: domains and DNS --------------------------------------------------------------------------------------
+$domainLines = @($inv.AmplifyApps | ForEach-Object { $a = $_; $_.Domains | ForEach-Object { "Amplify domain $_ (app $($a.Id))" } })
+$dnsLines = @($inv.DnsRecords | ForEach-Object { "Route 53 $($_.Name) $($_.Type)" })
+Confirm-Phase '1/5 Amplify domains and ESG Route 53 records' @($domainLines + $dnsLines + "Zone $($script:Cfg.ZoneId): the other $($inv.DnsOtherRecordCount) records stay")
+foreach ($a in $inv.AmplifyApps) {
+    foreach ($d in $a.Domains) { [void](Invoke-Step @('amplify', 'delete-domain-association', '--app-id', $a.Id, '--domain-name', $d)) }
+}
+if ($Execute -and $domainLines.Count -gt 0) { Start-Sleep -Seconds 20 }   # Amplify removes the records it manages
+$r = Invoke-Aws @('route53', 'list-resource-record-sets', '--hosted-zone-id', $script:Cfg.ZoneId)
+$left = @(Get-List $r 'ResourceRecordSets' | Where-Object { (Test-DnsName $_.Name) -and $_.Type -ne 'NS' -and $_.Type -ne 'SOA' })
+if ($left.Count -gt 0) {
+    $changes = @($left | ForEach-Object { @{ Action = 'DELETE'; ResourceRecordSet = $_ } })
+    $f = New-TempJson @{ Comment = 'ESG teardown'; Changes = $changes }
+    [void](Invoke-Step @('route53', 'change-resource-record-sets', '--hosted-zone-id', $script:Cfg.ZoneId, '--change-batch', "file://$f"))
+    Remove-Item $f -ErrorAction SilentlyContinue
+}
+Stop-OnFailure 'domains and DNS'
+
+# ---- phase 2: Amplify apps -------------------------------------------------------------------------------------------
+Confirm-Phase '2/5 Amplify apps' @($inv.AmplifyApps | ForEach-Object { "$($_.Name) ($($_.Id)) repo=$($_.Repository)" })
+foreach ($a in $inv.AmplifyApps) {
+    [void](Invoke-Step @('amplify', 'delete-app', '--app-id', $a.Id))
+}
+Stop-OnFailure 'Amplify apps'
+
+# ---- phase 3: CloudFormation stacks -----------------------------------------------------------------------------------
+$present = @($script:Cfg.Stacks | Where-Object { $n = $_; @($inv.Stacks | Where-Object { $_.Name -eq $n }).Count -gt 0 })
+Confirm-Phase '3/5 CloudFormation stacks (in this order)' @($present | ForEach-Object { $_ })
+foreach ($stack in $present) {
+    Write-Host "  -- $stack" -ForegroundColor Cyan
+    if ($stack -eq 'EsgDatabaseStack') {
+        foreach ($db in $inv.RdsInstances) {
+            if ($db.DeletionProtection) { [void](Invoke-Step @('rds', 'modify-db-instance', '--db-instance-identifier', $db.Id, '--no-deletion-protection', '--apply-immediately')) }
+        }
+        Stop-OnFailure 'RDS deletion protection'
+    }
+    if ($stack -eq 'EsgFoundationStack') {
+        foreach ($wg in $inv.AthenaWorkgroups) { [void](Invoke-Step @('athena', 'delete-work-group', '--work-group', $wg, '--recursive-delete-option')) }
+        Stop-OnFailure 'Athena workgroup'
+    }
+    [void](Invoke-Step @('cloudformation', 'delete-stack', '--stack-name', $stack))
+    Stop-OnFailure "delete $stack"
+    if ($Execute) { [void](Wait-StackDeleted $stack); Stop-OnFailure "wait for $stack" }
+    if ($stack -eq 'EsgDatabaseStack') {
+        # The stack keeps a final snapshot of the database; the data is synthetic and not needed
+        $snapIds = @($inv.RdsSnapshots)
+        if ($Execute) { $snapIds = @(Get-List (Invoke-Aws @('rds', 'describe-db-snapshots', '--snapshot-type', 'manual')) 'DBSnapshots' | Where-Object { $_.DBInstanceIdentifier -like 'esg-*' } | ForEach-Object { $_.DBSnapshotIdentifier }) }
+        foreach ($sid in $snapIds) { [void](Invoke-Step @('rds', 'delete-db-snapshot', '--db-snapshot-identifier', $sid)) }
+        Stop-OnFailure 'RDS snapshots'
+    }
+}
+
+# ---- phase 4: what CloudFormation keeps ---------------------------------------------------------------------------------
+$inv2 = $inv
+if ($Execute) { $inv2 = Get-EsgInventory }
+$lines = @()
+$lines += @($inv2.Buckets | ForEach-Object { "S3 bucket $_ (every version)" })
+$lines += @($inv2.VectorBuckets | ForEach-Object { "S3 vector bucket $_" })
+$lines += @($inv2.CognitoPools | ForEach-Object { "Cognito user pool $($_.Name) ($($_.Id)) and its domain" })
+$lines += @($inv2.Tables | ForEach-Object { "DynamoDB table $_" })
+$lines += @($inv2.Secrets | ForEach-Object { "Secret $($_.Name) (no recovery window)" })
+$lines += @($inv2.GlueDatabases | ForEach-Object { "Glue database $_ with its tables" })
+$lines += @($inv2.LambdaLayers | ForEach-Object { "Lambda layer $_ (all versions)" })
+$lines += @($inv2.LogGroups | ForEach-Object { "Log group $_" })
+Confirm-Phase '4/5 Resources that CloudFormation keeps' $lines
+
+foreach ($b in $inv2.Buckets) {
+    Write-Host "  -- bucket $b" -ForegroundColor Cyan
+    if ($Execute) { Remove-BucketContents $b } else { Write-Host '   [dry-run] delete every object version, delete markers and multipart uploads' -ForegroundColor DarkGray }
+    [void](Invoke-Step @('s3api', 'delete-bucket', '--bucket', $b))
+}
+foreach ($vb in $inv2.VectorBuckets) {
+    $ix = Get-List (Invoke-Aws @('s3vectors', 'list-indexes', '--vector-bucket-name', $vb)) 'indexes'
+    foreach ($i in $ix) { [void](Invoke-Step @('s3vectors', 'delete-index', '--vector-bucket-name', $vb, '--index-name', $i.indexName)) }
+    [void](Invoke-Step @('s3vectors', 'delete-vector-bucket', '--vector-bucket-name', $vb))
+}
+foreach ($p in $inv2.CognitoPools) {
+    $pd = Invoke-Aws @('cognito-idp', 'describe-user-pool', '--user-pool-id', $p.Id)
+    $dom = $null
+    if ($pd -and $pd.UserPool) { $dom = $pd.UserPool.Domain }
+    if ($dom) { [void](Invoke-Step @('cognito-idp', 'delete-user-pool-domain', '--user-pool-id', $p.Id, '--domain', $dom)) }
+    [void](Invoke-Step @('cognito-idp', 'delete-user-pool', '--user-pool-id', $p.Id))
+}
+foreach ($t in $inv2.Tables) { [void](Invoke-Step @('dynamodb', 'delete-table', '--table-name', $t)) }
+foreach ($s in $inv2.Secrets) { [void](Invoke-Step @('secretsmanager', 'delete-secret', '--secret-id', $s.Arn, '--force-delete-without-recovery')) }
+foreach ($g in $inv2.GlueDatabases) { [void](Invoke-Step @('glue', 'delete-database', '--name', $g)) }
+foreach ($l in $inv2.LambdaLayers) {
+    $vs = Get-List (Invoke-Aws @('lambda', 'list-layer-versions', '--layer-name', $l)) 'LayerVersions'
+    foreach ($v in $vs) { [void](Invoke-Step @('lambda', 'delete-layer-version', '--layer-name', $l, '--version-number', "$($v.Version)")) }
+}
+foreach ($lg in $inv2.LogGroups) { [void](Invoke-Step @('logs', 'delete-log-group', '--log-group-name', $lg)) }
+Stop-OnFailure 'retained resources'
+
+# ---- phase 5: verification ----------------------------------------------------------------------------------------------------
+Write-Host ''
+Write-Host '== 5/5 Verification' -ForegroundColor Cyan
+if (-not $Execute) {
+    Write-Host '   (dry run: nothing was deleted, so there is nothing to verify. Run with -Execute.)' -ForegroundColor DarkGray
+    exit 0
+}
+$v = Get-EsgInventory
+$left = @()
+$left += @($v.Stacks | ForEach-Object { "stack $($_.Name)" })
+$left += @($v.AmplifyApps | ForEach-Object { "amplify app $($_.Id)" })
+$left += @($v.DnsRecords | ForEach-Object { "route53 $($_.Name) $($_.Type)" })
+$left += @($v.CognitoPools | ForEach-Object { "cognito pool $($_.Id)" })
+$left += @($v.Buckets | ForEach-Object { "bucket $_" })
+$left += @($v.VectorBuckets | ForEach-Object { "vector bucket $_" })
+$left += @($v.Tables | ForEach-Object { "table $_" })
+$left += @($v.Secrets | ForEach-Object { "secret $($_.Name)" })
+$left += @($v.GlueDatabases | ForEach-Object { "glue database $_" })
+$left += @($v.RdsInstances | ForEach-Object { "rds $($_.Id)" })
+$left += @($v.RdsSnapshots | ForEach-Object { "rds snapshot $_" })
+$left += @($v.LambdaFunctions | ForEach-Object { "lambda $_" })
+$left += @($v.LogGroups | ForEach-Object { "log group $_" })
+$left += @($v.KnowledgeBases | ForEach-Object { "knowledge base $_" })
+$left += @($v.Apis | ForEach-Object { "http api $($_.Name)" })
+if ($left.Count -eq 0) {
+    Write-Host '   No ESG resource is left.' -ForegroundColor Green
+} else {
+    Write-Host "   Still there ($($left.Count)):" -ForegroundColor Yellow
+    $left | ForEach-Object { Write-Host "     $_" -ForegroundColor Yellow }
+}
+Write-Host ("   Untouched: {0} other records in the hosted zone, {1} other Cognito pools." -f $v.DnsOtherRecordCount, $v.CognitoPoolsOther)
+if ($left.Count -gt 0) { exit 1 }

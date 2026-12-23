@@ -25,7 +25,7 @@ jangan deploy: CDK akan meng-zip folder yang setengah kosong dan Lambda menolak 
 ```powershell
 cd infra
 $CDKOUT = "$env:USERPROFILE\Downloads\cdkout-esg"
-$APP = "https://main-agentcore.d2uq0q63fonlj3.amplifyapp.com"
+$APP = "https://esg.tmi.tokaicom-mitra.co.id"   # custom domain; sign-in, CORS and the platform stack all use it
 cdk deploy <STACK...> --app "python app.py" -c appUrl=$APP --output $CDKOUT
 ```
 
@@ -50,6 +50,7 @@ pg8000), `gluelib` dan `agent.zip`. Hanya boleh dilewati jika yang berubah murni
 | `agentcore\`, `lambda\platform_api`, `lambda\agent_trigger`, `step_functions\esg_ghg_inventory.asl.json`, `infra\stacks\platform_stack.py` | `EsgPlatformStack` |
 | `lambda\_shared` | semua stack yang memakai modul yang berubah (paling aman: `EsgFoundationStack EsgDataStack EsgPlatformStack`) |
 | `esg-chat-app-react\` (frontend) | tidak perlu CDK: Amplify build otomatis dari push |
+| `infra\stacks\frontend_stack.py` (Amplify app, variabel `VITE_*`, domain custom) | `EsgFrontendStack`, deploy bersama `EsgPlatformStack` dengan `-c amplifyRepo=<url repo GitHub> -c customDomain=esg.tmi.tokaicom-mitra.co.id`; lalu `.\scripts\esg-dns.ps1` sekali |
 
 Beberapa stack bisa dalam satu perintah, misalnya `cdk deploy EsgFoundationStack EsgPlatformStack ...`. CDK mengurutkan
 sendiri (foundation dulu).
@@ -77,8 +78,17 @@ sendiri (foundation dulu).
 
 ## 6. Setelah deploy
 
-- Frontend: cek build Amplify memakai commit terbaru:
-  `aws amplify list-jobs --app-id d2uq0q63fonlj3 --branch-name main-agentcore --max-results 1 --region us-east-1 --query "jobSummaries[0].[commitId,status]"`.
-  Jika belum, `aws amplify start-job --app-id d2uq0q63fonlj3 --branch-name main-agentcore --job-type RELEASE --region us-east-1`.
+- Frontend: cek build Amplify memakai commit terbaru (app id berubah setiap create ulang, ambil dari nama):
+  `$appId = aws amplify list-apps --region us-east-1 --query "apps[?name=='esg-intelligence'].appId | [0]" --output text` lalu
+  `aws amplify list-jobs --app-id $appId --branch-name main-agentcore --max-results 1 --region us-east-1 --query "jobSummaries[0].[commitId,status]"`.
+  Jika belum, `aws amplify start-job --app-id $appId --branch-name main-agentcore --job-type RELEASE --region us-east-1`.
 - Perubahan pada pembuatan laporan hanya berlaku untuk laporan yang di-generate ulang.
 - Sebutkan ke user apa yang belum diverifikasi, dan minta log CloudFormation atau Lambda jika deploy gagal.
+
+## 7. Hapus semua / deploy dari nol
+
+- Semua resource ESG bisa dihapus dan dibuat lagi dari repo: urutan deploy ada di `README.md` bagian "Deploy again from zero (read this first)".
+- Hapus: `scripts\teardown-inventory.ps1` (read only, simpan konfigurasi) lalu `scripts\teardown-esg.ps1 -BackupDir <folder>` (dry run) dan
+  `-Execute` (tanya YES per fase). Jangan menjalankan `-Execute` tanpa persetujuan eksplisit user. Hanya resource ESG yang disentuh; daftar
+  yang diizinkan ada di `scripts\esg-aws.ps1`. Secret `esg/amplify-github-token` (input untuk Amplify) dipertahankan kecuali `-IncludeGithubToken`.
+

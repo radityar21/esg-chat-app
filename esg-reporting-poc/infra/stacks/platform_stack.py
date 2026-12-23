@@ -272,6 +272,10 @@ class EsgPlatformStack(Stack):
         events.Rule(self, "RegulatoryScan", description="Daily regulatory change scan", schedule=events.Schedule.cron(minute="0", hour="1"),
                     targets=[targets.LambdaFunction(platform_fn, retry_attempts=1)])
 
+        # read by EsgFrontendStack (Amplify environment variables), so the frontend never needs hand-copied values
+        self.api_url = http_api.api_endpoint
+        self.cognito_client_id = web_client.user_pool_client_id
+        self.cognito_domain_url = f"https://{pool_domain.domain_name}.auth.{region}.amazoncognito.com"
         CfnOutput(self, "PlatformApiUrl", value=http_api.api_endpoint, description="VITE_PLATFORM_API_URL")
         CfnOutput(self, "CognitoUserPoolId", value=pool.user_pool_id)
         CfnOutput(self, "CognitoClientId", value=web_client.user_pool_client_id, description="VITE_COGNITO_CLIENT_ID")

@@ -33,8 +33,9 @@ Run each step in order. Every block says **where** to run it. Paths are relative
 Stack order (each stack depends on the one before):
 
 ```
-EsgFoundationStack -> EsgNetworkStack -> EsgDatabaseStack -> EsgDataStack -> EsgPlatformStack
+EsgFoundationStack -> EsgNetworkStack -> EsgDatabaseStack -> EsgDataStack -> EsgPlatformStack -> EsgFrontendStack
 ```
+The short version of this whole runbook, including the delete-everything scripts, is in the repository `README.md` ("Deploy again from zero").
 
 ---
 
@@ -76,11 +77,15 @@ Bedrock console, region **us-east-1**, *Model access*: enable
 - **Anthropic Claude Haiku 4.5**
 - **Amazon Titan Text Embeddings V2** (without it the Knowledge Base ingestion fails)
 
-### 1.5 Amplify app (AWS console, once)
-1. Amplify console > *Create new app* > **GitHub** > authorise the Amplify GitHub App for the repository `esg-chat-app`.
-2. Branch `main-agentcore`. Keep the detected build settings (they come from `amplify.yml` at the repository root). Save and deploy.
-   The first build runs in demo mode (no backend yet); that is expected.
-3. Note the **App ID** (for example `d2uq0q63fonlj3`). The app URL is `https://main-agentcore.<AppID>.amplifyapp.com`.
+### 1.5 GitHub token for Amplify (once per account)
+The Amplify app, its branch, its three `VITE_*` variables and the custom domain are created by `EsgFrontendStack` (section 9).
+The stack needs a GitHub token to read the repository. Create a token (classic, scopes `repo` and `admin:repo_hook`; the
+account must be admin of the repository) and store it as a secret. This is the only input that is not code:
+```powershell
+$tok = Read-Host "GitHub token"
+aws secretsmanager create-secret --name esg/amplify-github-token --secret-string $tok --region us-east-1
+```
+The build settings come from `amplify.yml` at the repository root. The teardown scripts keep this secret unless you ask them not to.
 
 ---
 
@@ -98,8 +103,9 @@ Set these in **every new PowerShell window** (values for this account):
 ```powershell
 $ACCT  = "061039769766"
 $env:AWS_REGION = "us-east-1"
-$APPID = "d2uq0q63fonlj3"
-$APP   = "https://main-agentcore.$APPID.amplifyapp.com"
+$DOMAIN = "esg.tmi.tokaicom-mitra.co.id"
+$APP   = "https://$DOMAIN"        # the app address: the CORS and sign-in address of the platform stack
+$REPO  = "https://github.com/radityar21/esg-chat-app"
 $SYNC  = "arn:aws:states:us-east-1:${ACCT}:stateMachine:ESGDataSyncStateMachine"
 ```
 
@@ -230,7 +236,9 @@ cd infra
 cdk deploy EsgPlatformStack --app "python app.py" -c appUrl=$APP
 cd ..
 ```
-`appUrl` must be the exact Amplify origin, with no trailing slash. Read the outputs:
+`appUrl` must be the exact origin of the app (the custom domain), with no trailing slash and no path. It is known before the Amplify
+app exists, so the platform stack no longer waits for it. Use the same `-c appUrl=$APP` in every `cdk deploy`.
+Read the outputs:
 ```powershell
 $o = aws cloudformation describe-stacks --stack-name EsgPlatformStack --query "Stacks[0].Outputs" | ConvertFrom-Json
 $o | Format-Table OutputKey, OutputValue -AutoSize
@@ -285,15 +293,31 @@ Set a password directly instead: `aws cognito-idp admin-set-user-password --user
 
 ---
 
-## 9. Frontend release on Amplify
+## 9. Frontend: Amplify app, variables and custom domain
 
+One deploy creates the Amplify app (repository from `$REPO`, branch `main-agentcore`), sets `VITE_PLATFORM_API_URL`,
+`VITE_COGNITO_DOMAIN` and `VITE_COGNITO_CLIENT_ID` from the platform stack, and attaches the custom domain:
 ```powershell
-aws amplify update-app --app-id $APPID --environment-variables "VITE_PLATFORM_API_URL=$API,VITE_COGNITO_DOMAIN=$DOMAIN,VITE_COGNITO_CLIENT_ID=$CLIENT"
-aws amplify start-job --app-id $APPID --branch-name main-agentcore --job-type RELEASE
-aws amplify list-jobs --app-id $APPID --branch-name main-agentcore --max-results 1 --query "jobSummaries[0].status"
+cd infra
+cdk deploy EsgPlatformStack EsgFrontendStack --app "python app.py" -c appUrl=$APP -c amplifyRepo=$REPO -c customDomain=$DOMAIN
+cd ..
 ```
-`update-app --environment-variables` replaces the whole list. Wait for `SUCCEED` (about 3 minutes).
-Without these three variables the frontend runs in demo mode (badge "Demo data", no sign-in).
+Without `-c customDomain` no domain is attached (the app is then reachable at `https://main-agentcore.<AppID>.amplifyapp.com`, shown in the
+stack outputs; add it with `-c devOrigin=<that address>` to the platform stack so sign-in and CORS accept it).
+
+CloudFormation does not know the CloudFront address the domain must point to, so the Route 53 records are written by a script
+(safe to run again; `-WhatIf` shows them first):
+```powershell
+.\scripts\esg-dns.ps1
+```
+It waits until Amplify reports the domain `AVAILABLE` (certificate and DNS, usually 5 to 20 minutes). Then run the first build:
+```powershell
+$appId = aws amplify list-apps --query "apps[?name=='esg-intelligence'].appId | [0]" --output text
+aws amplify start-job --app-id $appId --branch-name main-agentcore --job-type RELEASE
+aws amplify list-jobs --app-id $appId --branch-name main-agentcore --max-results 1 --query "jobSummaries[0].status"
+```
+Wait for `SUCCEED` (about 3 minutes). Without the three variables the frontend runs in demo mode (badge "Demo data", no sign-in).
+Every later push to `main-agentcore` builds by itself.
 
 ---
 
@@ -456,16 +480,32 @@ When a deploy fails, the useful part is the `Failed resources` block and the Clo
 
 ---
 
-## 13. Teardown
+## 13. Teardown (delete every ESG resource)
 
-Delete in reverse order:
+Two PowerShell scripts, run from `esg-reporting-poc\` with the venv active (`Set-ExecutionPolicy -Scope Process Bypass` if blocked).
+They only touch ESG resources: the stacks named in `scripts\esg-aws.ps1`, the Amplify apps `d2uq0q63fonlj3` (production) and
+`d2m3r9jsd69gy7` (staging), the Route 53 records under `esg.tmi.tokaicom-mitra.co.id` (the hosted zone and its other records stay),
+the six `esg-*` buckets, the Cognito pool `esg-intelligence`, the ESG DynamoDB tables, the `esg/*` secrets and the `esg_*` Glue
+databases. Nothing else in the account is touched: other Cognito pools, other stacks, the CDK bootstrap.
+
+**1. Inventory and configuration backup (read only)**
 ```powershell
-cd infra
-cdk destroy EsgPlatformStack EsgDataStack --app "python app.py" -c appUrl=$APP
-aws rds modify-db-instance --db-instance-identifier esg-source-db --no-deletion-protection --apply-immediately
-cdk destroy EsgDatabaseStack EsgNetworkStack EsgFoundationStack --app "python app.py" -c appUrl=$APP
-cd ..
+.\scripts\teardown-inventory.ps1
 ```
-Retained on purpose (delete manually if you really want everything gone): the six S3 buckets, the RDS final snapshot, the Cognito user pool, the strategy-memory table and the secrets (Secrets Manager keeps them
-for a recovery window). If the S3 Vectors bucket or index refuses to delete, empty it in the S3 console and run the
-destroy again. The Amplify app is managed in the Amplify console.
+Prints what exists and what would be deleted, and saves the configuration (CloudFormation templates and outputs, Amplify app,
+branches, domains and variables, the ESG DNS records, the Cognito client, the API CORS) to `Downloads\esg-teardown-<time>`.
+No data is saved. The folder gets `BACKUP_OK.txt` when the backup is complete.
+
+**2. Dry run, then delete**
+```powershell
+.\scripts\teardown-esg.ps1 -BackupDir "$env:USERPROFILE\Downloads\esg-teardown-<time>"             # prints every command, deletes nothing
+.\scripts\teardown-esg.ps1 -BackupDir "$env:USERPROFILE\Downloads\esg-teardown-<time>" -Execute    # asks YES before each phase
+```
+Phases: (1) Amplify domains and the ESG DNS records, (2) Amplify apps, (3) the stacks in dependency order (RDS deletion protection is switched
+off and its final snapshot removed; the Athena workgroup is emptied first), (4) what CloudFormation keeps on purpose: S3 buckets with every
+version, the Cognito pool and domain, tables, secrets without recovery window, Glue databases, log groups, the S3 Vectors bucket, layer
+versions, (5) a check that lists anything ESG that is still there. If a step fails the script stops and prints the reason; fix it and run
+the same command again, it continues with what is left. `-IncludeGithubToken` also deletes the `esg/amplify-github-token` secret.
+
+After a teardown, deploy again with the README section "Deploy again from zero". The Cognito pool, client id, domain prefix and API address
+are new each time; users, report history and the data are gone by design (synthetic data is created again by the seed and sync steps).
