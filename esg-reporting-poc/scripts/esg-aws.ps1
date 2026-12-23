@@ -129,6 +129,14 @@ function Get-EsgInventory {
     if ($script:AwsError) { Fail 'cloudformation' $true }
     $all = @(Get-List $r 'StackSummaries' | Where-Object { $_.StackStatus -ne 'DELETE_COMPLETE' })
     $inv.Stacks = @($all | Where-Object { $c.Stacks -contains $_.StackName } | ForEach-Object { [ordered]@{ Name = $_.StackName; Status = $_.StackStatus } })
+    # What the stacks own (physical ids): a role or topic with a fixed name still belongs to its stack and goes with it
+    $owned = @{}
+    foreach ($st in $inv.Stacks) {
+        $rs = Invoke-Aws @('cloudformation', 'list-stack-resources', '--stack-name', $st.Name)
+        if ($script:AwsError) { [void]$notes.Add("stack resources of $($st.Name): $($script:AwsError)"); continue }
+        foreach ($x in @(Get-List $rs 'StackResourceSummaries')) { if ($x.PhysicalResourceId) { $owned["$($x.PhysicalResourceId)"] = $st.Name } }
+    }
+    $inv.StackOwnedCount = $owned.Count
     $inv.StacksNotTouched = @($all | Where-Object { $_.StackName -like 'esg*' -and ($c.Stacks -notcontains $_.StackName) } | ForEach-Object { $_.StackName })
 
     # Amplify
@@ -254,13 +262,13 @@ function Get-EsgInventory {
     if ($script:AwsError) { Fail 'iam' $false }
     $roleNames = @(Get-List $rr 'Roles' | ForEach-Object { $_.RoleName })
     $inv.IamRoles = @($roleNames | Where-Object {
-            ($c.ExtraIamRoles -contains $_) -or ($c.IncludeDevEsg -and ($_ -match [regex]::Escape($c.OtherEnvPattern)) -and ($_ -notmatch $stackPrefix))
+            (-not $owned.ContainsKey("$_")) -and (($c.ExtraIamRoles -contains $_) -or ($c.IncludeDevEsg -and ($_ -match [regex]::Escape($c.OtherEnvPattern)) -and ($_ -notmatch $stackPrefix)))
         })
 
     # Sweep: things NAMED like ESG that this script does not delete (read only; to review). Stack-owned names are skipped.
     $sweep = [ordered]@{}
     function Sweep($label, $names) {
-        $v = @($names | Where-Object { $_ -and ("$_" -match 'esg') -and ("$_" -notmatch $stackPrefix) } | Select-Object -Unique)
+        $v = @($names | Where-Object { $_ -and ("$_" -match 'esg') -and ("$_" -notmatch $stackPrefix) -and (-not $owned.ContainsKey("$_")) } | Select-Object -Unique)
         if ($v.Count -gt 0) { $sweep[$label] = $v }
     }
     Sweep 'IAM roles (not stack-owned)' @($roleNames | Where-Object { ($inv.IamRoles -notcontains $_) -and ($_ -notlike 'AWSReservedSSO*') -and ($_ -notlike 'AWSServiceRole*') })
@@ -328,7 +336,7 @@ function Write-InventorySummary {
         }
     }
     if ($Inv.Sweep -and $Inv.Sweep.Count -gt 0) {
-        Write-Host 'Named like ESG but NOT deleted by this script (review; none of these are touched):' -ForegroundColor Yellow
+        Write-Host 'Named like ESG, owned by no stack, and NOT deleted by this script (review; none of these are touched):' -ForegroundColor Yellow
         foreach ($k in $Inv.Sweep.Keys) { Write-Host ("  {0,-34} {1}" -f $k, ((@($Inv.Sweep[$k]) | Select-Object -First 10) -join ', ')) -ForegroundColor Yellow }
     }
     Write-Host 'NOT touched:' -ForegroundColor Green

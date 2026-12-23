@@ -296,6 +296,8 @@ $left += @($v.LambdaFunctions | ForEach-Object { "lambda $_" })
 $left += @($v.LogGroups | ForEach-Object { "log group $_" })
 $left += @($v.KnowledgeBases | ForEach-Object { "knowledge base $_" })
 $left += @($v.Apis | ForEach-Object { "http api $($_.Name)" })
+$left += @($v.IamRoles | ForEach-Object { "iam role $_" })
+if ($v.Sweep) { foreach ($k in $v.Sweep.Keys) { $left += @($v.Sweep[$k] | ForEach-Object { "$k : $_ (named like ESG, not handled by this script)" }) } }
 if ($left.Count -eq 0) {
     Write-Host '   No ESG resource is left.' -ForegroundColor Green
 } else {
