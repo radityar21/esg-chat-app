@@ -23,12 +23,13 @@ param(
     [string]$ZoneId = 'Z013902239HETS8TYUJPM',
     [string]$DnsRoot = 'esg.tmi.tokaicom-mitra.co.id',
     [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7'),
+    [string[]]$ExtraCognitoPools = @(),
     [string]$OutDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'esg-aws.ps1')
-Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds
+Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds -ExtraCognitoPools $ExtraCognitoPools
 
 if (-not $OutDir) {
     $home1 = $env:USERPROFILE
@@ -40,12 +41,21 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Write-Host 'Reading AWS (read-only)...' -ForegroundColor Cyan
 $inv = Get-EsgInventory
 Write-InventorySummary $inv
+$deps = @(Test-SharedDependencies $inv)
+Write-Host ''
+if ($deps.Count -eq 0) {
+    Write-Host "Shared-dependency check: nothing of the other environment ('$($script:Cfg.OtherEnvPattern)') uses the resources to be deleted." -ForegroundColor Green
+} else {
+    Write-Host "Shared-dependency check: the other environment ('$($script:Cfg.OtherEnvPattern)') USES resources that would be deleted:" -ForegroundColor Red
+    $deps | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+}
 
 # ---- configuration backup -------------------------------------------------------------------------------------
 Write-Host ''
 Write-Host "Saving configuration to $OutDir" -ForegroundColor Cyan
 $slim = $inv | Select-Object * -ExcludeProperty DnsAllRecords
 $slim.AmplifyApps = @($inv.AmplifyApps | ForEach-Object { [ordered]@{ Id = $_.Id; Name = $_.Name; Repository = $_.Repository; DefaultDomain = $_.DefaultDomain; Branches = $_.Branches; Domains = $_.Domains } })
+$slim | Add-Member -NotePropertyName SharedDependencies -NotePropertyValue $deps -Force
 Save-Json (Join-Path $OutDir 'inventory.json') $slim
 Save-Json (Join-Path $OutDir 'route53-zone-all-records.json') $inv.DnsAllRecords
 Save-Json (Join-Path $OutDir 'route53-esg-records.json') $inv.DnsRecords

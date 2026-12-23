@@ -486,7 +486,11 @@ Two PowerShell scripts, run from `esg-reporting-poc\` with the venv active (`Set
 They only touch ESG resources: the stacks named in `scripts\esg-aws.ps1`, the Amplify apps `d2uq0q63fonlj3` (production) and
 `d2m3r9jsd69gy7` (staging), the Route 53 records under `esg.tmi.tokaicom-mitra.co.id` (the hosted zone and its other records stay),
 the six `esg-*` buckets, the Cognito pool `esg-intelligence`, the ESG DynamoDB tables, the `esg/*` secrets and the `esg_*` Glue
-databases. Nothing else in the account is touched: other Cognito pools, other stacks, the CDK bootstrap.
+databases. Nothing else in the account is touched: other Cognito pools, other stacks, the CDK bootstrap, and everything whose name
+contains `dev-esg` (another environment in the same account: its tables, secrets, Lambda functions, buckets, log groups and APIs are listed
+but left alone). Before it deletes anything the script reads the Lambda variables and state machine definitions of that environment and
+stops if they use something that would be deleted (for example the Knowledge Base id); `-IgnoreSharedDependencies` overrides this.
+The staging user pool `esg-intelligence-pii-dev` is only deleted when asked for: `-ExtraCognitoPools 'esg-intelligence-pii-dev'`.
 
 **1. Inventory and configuration backup (read only)**
 ```powershell

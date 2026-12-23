@@ -18,7 +18,9 @@
   Really delete:       .\scripts\teardown-esg.ps1 -BackupDir "<same folder>" -Execute
 
   Never touched: the hosted zone and its other records, Cognito pools and stacks that are not in the allow-list
-  (scripts\esg-aws.ps1), the CDK bootstrap, everything else in the account.
+  (scripts\esg-aws.ps1), everything whose name contains 'dev-esg' (another environment in the same account), the CDK bootstrap,
+  everything else in the account. Before deleting it checks that nothing of that other environment uses what is deleted.
+  Extra Cognito pools to delete (for example the staging pool): -ExtraCognitoPools 'esg-intelligence-pii-dev'.
   The secret esg/amplify-github-token (input for the Amplify stack) is kept unless -IncludeGithubToken is given.
 
 .PARAMETER Yes
@@ -34,12 +36,14 @@ param(
     [string]$Region = 'us-east-1',
     [string]$ZoneId = 'Z013902239HETS8TYUJPM',
     [string]$DnsRoot = 'esg.tmi.tokaicom-mitra.co.id',
-    [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7')
+    [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7'),
+    [string[]]$ExtraCognitoPools = @(),
+    [switch]$IgnoreSharedDependencies
 )
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'esg-aws.ps1')
-Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds
+Initialize-Esg -Account $Account -Region $Region -ZoneId $ZoneId -DnsRoot $DnsRoot -AmplifyAppIds $AmplifyAppIds -ExtraCognitoPools $ExtraCognitoPools
 if ($IncludeGithubToken) { $script:Cfg.ProtectedSecrets = @() }
 
 $script:Failures = New-Object System.Collections.ArrayList
@@ -126,7 +130,21 @@ if ($Execute) {
 $inv = Get-EsgInventory
 Write-InventorySummary $inv
 if (@($inv.CoreFailures).Count -gt 0) { Write-Host 'Discovery failed for: ' (@($inv.CoreFailures) -join ', ') -ForegroundColor Red; exit 1 }
-if (@($inv.CognitoPools).Count -gt 1) { Write-Host "More than one Cognito pool is named '$($script:Cfg.PoolName)'. Resolve this by hand first." -ForegroundColor Red; exit 1 }
+if ($inv.CognitoDuplicate) { Write-Host 'Two Cognito pools have the same name. Resolve this by hand first.' -ForegroundColor Red; exit 1 }
+
+# Nothing of the other environment may depend on what is deleted here
+$deps = @(Test-SharedDependencies $inv)
+Write-Host ''
+if ($deps.Count -eq 0) {
+    Write-Host "Shared-dependency check: nothing of the other environment ('$($script:Cfg.OtherEnvPattern)') uses the resources to be deleted (Lambda variables and state machine definitions)." -ForegroundColor Green
+} else {
+    Write-Host "Shared-dependency check: the other environment ('$($script:Cfg.OtherEnvPattern)') USES resources that this script deletes:" -ForegroundColor Red
+    $deps | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+    if ($Execute -and -not $IgnoreSharedDependencies) {
+        Write-Host 'Stopped before deleting anything. Decide with the owner of that environment; -IgnoreSharedDependencies overrides this check.' -ForegroundColor Red
+        exit 1
+    }
+}
 
 # ---- phase 1: domains and DNS --------------------------------------------------------------------------------------
 $domainLines = @($inv.AmplifyApps | ForEach-Object { $a = $_; $_.Domains | ForEach-Object { "Amplify domain $_ (app $($a.Id))" } })

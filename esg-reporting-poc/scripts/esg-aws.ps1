@@ -11,7 +11,8 @@ function Initialize-Esg {
         [string]$Region = 'us-east-1',
         [string]$ZoneId = 'Z013902239HETS8TYUJPM',
         [string]$DnsRoot = 'esg.tmi.tokaicom-mitra.co.id',
-        [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7')
+        [string[]]$AmplifyAppIds = @('d2uq0q63fonlj3', 'd2m3r9jsd69gy7'),
+        [string[]]$ExtraCognitoPools = @()
     )
     # Stacks in the order they must be deleted (a stack that imports from another goes first)
     $stacks = @('EsgFrontendStack', 'EsgPiiDevStack', 'EsgPlatformStack', 'EsgDataStack', 'EsgDatabaseStack', 'EsgNetworkStack', 'EsgFoundationStack', 'EsgReportingPocStack')
@@ -25,7 +26,8 @@ function Initialize-Esg {
         AmplifyAppIds    = @($AmplifyAppIds)
         Stacks           = $stacks
         Buckets          = @($buckets)
-        PoolName         = 'esg-intelligence'
+        PoolNames        = @('esg-intelligence') + @($ExtraCognitoPools)
+        OtherEnvPattern  = 'dev-esg'                         # another environment in the same account: never touched
         GlueDatabases    = @('esg_raw', 'esg_curated', 'esg_aggregated')
         ProtectedSecrets = @('esg/amplify-github-token')   # input credential for the Amplify stack, not created by any stack
         LogPrefixes      = @($logPrefixes)
@@ -51,6 +53,12 @@ function Invoke-Aws {
     $script:AwsError = $null
     if ([string]::IsNullOrWhiteSpace($text)) { return $true }
     try { return ($text | ConvertFrom-Json) } catch { return $text }
+}
+
+function Test-OtherEnv {
+    # true for names of the other environment ('dev-esg'): its tables, secrets, functions, log groups... are not ours
+    param([string]$Name)
+    return ($Name -match [regex]::Escape($script:Cfg.OtherEnvPattern))
 }
 
 function Get-List {
@@ -88,6 +96,12 @@ function Get-EsgInventory {
     $inv = [ordered]@{}
     $notes = New-Object System.Collections.ArrayList
     $core = New-Object System.Collections.ArrayList   # sections that must succeed before a backup counts as complete
+    $other = New-Object System.Collections.ArrayList  # resources of the other environment, listed and left alone
+
+    function Keep($kind, $name) {
+        if (Test-OtherEnv "$name") { [void]$other.Add("${kind}: $name"); return $false }
+        return $true
+    }
 
     function Fail($section, $isCore) {
         [void]$notes.Add("${section}: $($script:AwsError)")
@@ -140,15 +154,16 @@ function Get-EsgInventory {
     $r = Invoke-Aws @('cognito-idp', 'list-user-pools', '--max-results', '60')
     if ($script:AwsError) { Fail 'cognito' $true }
     $pools = @(Get-List $r 'UserPools')
-    $inv.CognitoPools = @($pools | Where-Object { $_.Name -eq $c.PoolName } | ForEach-Object { [ordered]@{ Id = $_.Id; Name = $_.Name } })
-    $inv.CognitoPoolsNotTouched = @($pools | Where-Object { $_.Name -like 'esg*' -and $_.Name -ne $c.PoolName } | ForEach-Object { "$($_.Name) ($($_.Id))" })
+    $inv.CognitoPools = @($pools | Where-Object { $c.PoolNames -contains $_.Name } | ForEach-Object { [ordered]@{ Id = $_.Id; Name = $_.Name } })
+    $inv.CognitoPoolsNotTouched = @($pools | Where-Object { $_.Name -like 'esg*' -and ($c.PoolNames -notcontains $_.Name) } | ForEach-Object { "$($_.Name) ($($_.Id))" })
     $inv.CognitoPoolsOther = @($pools | Where-Object { $_.Name -notlike 'esg*' }).Count
-    if ($inv.CognitoPools.Count -gt 1) { [void]$notes.Add("cognito: more than one user pool is named '$($c.PoolName)'; the teardown will stop at that phase") }
+    $dupes = @($inv.CognitoPools | Group-Object { $_.Name } | Where-Object { $_.Count -gt 1 })
+    if ($dupes.Count -gt 0) { [void]$notes.Add("cognito: more than one user pool has the same name ($($dupes[0].Name)); the teardown will stop"); $inv.CognitoDuplicate = $true } else { $inv.CognitoDuplicate = $false }
 
     # API Gateway
     $r = Invoke-Aws @('apigatewayv2', 'get-apis')
     if ($script:AwsError) { Fail 'apigateway' $false }
-    $inv.Apis = @(Get-List $r 'Items' | Where-Object { $_.Name -like 'esg-*' } | ForEach-Object { [ordered]@{ Id = $_.ApiId; Name = $_.Name; Cors = $_.CorsConfiguration } })
+    $inv.Apis = @(Get-List $r 'Items' | Where-Object { ($_.Name -like 'esg-*') -and (Keep 'http api' $_.Name) } | ForEach-Object { [ordered]@{ Id = $_.ApiId; Name = $_.Name; Cors = $_.CorsConfiguration } })
 
     # S3
     $r = Invoke-Aws @('s3api', 'list-buckets')
@@ -158,17 +173,17 @@ function Get-EsgInventory {
     $inv.BucketsNotTouched = @($bk | Where-Object { $_ -like 'esg-*' -and ($c.Buckets -notcontains $_) })
     $r = Invoke-Aws @('s3vectors', 'list-vector-buckets')
     if ($script:AwsError) { Fail 's3vectors' $false }
-    $inv.VectorBuckets = @(Get-List $r 'vectorBuckets' | Where-Object { $_.vectorBucketName -like 'esg-*' } | ForEach-Object { $_.vectorBucketName })
+    $inv.VectorBuckets = @(Get-List $r 'vectorBuckets' | Where-Object { ($_.vectorBucketName -like 'esg-*') -and (Keep 'vector bucket' $_.vectorBucketName) } | ForEach-Object { $_.vectorBucketName })
 
     # DynamoDB, Secrets Manager
     $r = Invoke-Aws @('dynamodb', 'list-tables')
     if ($script:AwsError) { Fail 'dynamodb' $true }
-    $inv.Tables = @(Get-List $r 'TableNames' | Where-Object { ($_ -like 'esg-*') -or ($_ -match $stackPrefix) })
+    $inv.Tables = @(Get-List $r 'TableNames' | Where-Object { (($_ -like 'esg-*') -or ($_ -match $stackPrefix)) -and (Keep 'table' $_) })
     $r = Invoke-Aws @('secretsmanager', 'list-secrets', '--include-planned-deletion')
     if ($script:AwsError) { Fail 'secretsmanager' $true }
     $sec = @(Get-List $r 'SecretList')
     $ours = @($sec | Where-Object {
-            $_.Name -like 'esg/*' -or (@(Get-List $_ 'Tags' | Where-Object { $_.Key -eq 'aws:cloudformation:stack-name' -and ($c.Stacks -contains $_.Value) }).Count -gt 0)
+            (Keep 'secret' $_.Name) -and ($_.Name -like 'esg/*' -or (@(Get-List $_ 'Tags' | Where-Object { $_.Key -eq 'aws:cloudformation:stack-name' -and ($c.Stacks -contains $_.Value) }).Count -gt 0))
         })
     $inv.Secrets = @($ours | Where-Object { $c.ProtectedSecrets -notcontains $_.Name } | ForEach-Object { [ordered]@{ Name = $_.Name; Arn = $_.ARN; ScheduledForDeletion = [bool]$_.DeletedDate } })
     $inv.SecretsProtected = @($ours | Where-Object { $c.ProtectedSecrets -contains $_.Name } | ForEach-Object { $_.Name })
@@ -177,16 +192,20 @@ function Get-EsgInventory {
     $r = Invoke-Aws @('glue', 'get-databases')
     if ($script:AwsError) { Fail 'glue' $true }
     $inv.GlueDatabases = @(Get-List $r 'DatabaseList' | Where-Object { $c.GlueDatabases -contains $_.Name } | ForEach-Object { $_.Name })
-    $inv.GlueJobs = @(Get-List (Invoke-Aws @('glue', 'get-jobs')) 'Jobs' | Where-Object { $_.Name -like 'esg-*' } | ForEach-Object { $_.Name })
+    $inv.GlueJobs = @(Get-List (Invoke-Aws @('glue', 'get-jobs')) 'Jobs' | Where-Object { ($_.Name -like 'esg-*') -and (Keep 'glue job' $_.Name) } | ForEach-Object { $_.Name })
     $inv.AthenaWorkgroups = @(Get-List (Invoke-Aws @('athena', 'list-work-groups')) 'WorkGroups' | Where-Object { $_.Name -like 'esg-*' } | ForEach-Object { $_.Name })
-    $inv.LambdaFunctions = @(Get-List (Invoke-Aws @('lambda', 'list-functions')) 'Functions' | Where-Object {
-            ($_.FunctionName -like 'esg-*') -or ($_.FunctionName -match $stackPrefix)
-        } | ForEach-Object { $_.FunctionName })
-    $inv.LambdaLayers = @(Get-List (Invoke-Aws @('lambda', 'list-layers')) 'Layers' | Where-Object { $_.LayerName -like 'esg-*' } | ForEach-Object { $_.LayerName })
-    $inv.StateMachines = @(Get-List (Invoke-Aws @('stepfunctions', 'list-state-machines')) 'stateMachines' | Where-Object { $_.name -like 'esg*' } | ForEach-Object { $_.name })
-    $inv.KnowledgeBases = @(Get-List (Invoke-Aws @('bedrock-agent', 'list-knowledge-bases')) 'knowledgeBaseSummaries' | Where-Object { $_.name -like 'esg*' } | ForEach-Object { $_.name })
-    $inv.Guardrails = @(Get-List (Invoke-Aws @('bedrock', 'list-guardrails')) 'guardrails' | Where-Object { $_.name -like 'esg*' } | ForEach-Object { $_.name })
-    $inv.AgentRuntimes = @(Get-List (Invoke-Aws @('bedrock-agentcore-control', 'list-agent-runtimes')) 'agentRuntimes' | Where-Object { $_.agentRuntimeName -like 'esg*' } | ForEach-Object { $_.agentRuntimeName })
+    $fns = @(Get-List (Invoke-Aws @('lambda', 'list-functions')) 'Functions' | Where-Object { ($_.FunctionName -like 'esg-*') -or ($_.FunctionName -match $stackPrefix) })
+    $inv.LambdaFunctions = @($fns | Where-Object { Keep 'lambda' $_.FunctionName } | ForEach-Object { $_.FunctionName })
+    $inv.OtherEnvLambdas = @($fns | Where-Object { Test-OtherEnv $_.FunctionName } | ForEach-Object { $_.FunctionName })
+    $inv.LambdaLayers = @(Get-List (Invoke-Aws @('lambda', 'list-layers')) 'Layers' | Where-Object { ($_.LayerName -like 'esg-*') -and (Keep 'layer' $_.LayerName) } | ForEach-Object { $_.LayerName })
+    $sms = @(Get-List (Invoke-Aws @('stepfunctions', 'list-state-machines')) 'stateMachines' | Where-Object { $_.name -like 'esg*' })
+    $inv.StateMachines = @($sms | Where-Object { Keep 'state machine' $_.name } | ForEach-Object { $_.name })
+    $inv.OtherEnvStateMachineArns = @($sms | Where-Object { Test-OtherEnv $_.name } | ForEach-Object { $_.stateMachineArn })
+    $kbs = @(Get-List (Invoke-Aws @('bedrock-agent', 'list-knowledge-bases')) 'knowledgeBaseSummaries' | Where-Object { ($_.name -like 'esg*') -and (Keep 'knowledge base' $_.name) })
+    $inv.KnowledgeBases = @($kbs | ForEach-Object { $_.name })
+    $inv.KnowledgeBaseIds = @($kbs | ForEach-Object { $_.knowledgeBaseId })
+    $inv.Guardrails = @(Get-List (Invoke-Aws @('bedrock', 'list-guardrails')) 'guardrails' | Where-Object { ($_.name -like 'esg*') -and (Keep 'guardrail' $_.name) } | ForEach-Object { $_.name })
+    $inv.AgentRuntimes = @(Get-List (Invoke-Aws @('bedrock-agentcore-control', 'list-agent-runtimes')) 'agentRuntimes' | Where-Object { ($_.agentRuntimeName -like 'esg*') -and (Keep 'agentcore runtime' $_.agentRuntimeName) } | ForEach-Object { $_.agentRuntimeName })
 
     # RDS
     $r = Invoke-Aws @('rds', 'describe-db-instances')
@@ -201,7 +220,8 @@ function Get-EsgInventory {
     foreach ($p in $c.LogPrefixes) {
         $lg += @(Get-List (Invoke-Aws @('logs', 'describe-log-groups', '--log-group-name-prefix', $p)) 'logGroups' | ForEach-Object { $_.logGroupName })
     }
-    $inv.LogGroups = @($lg | Select-Object -Unique)
+    $inv.LogGroups = @($lg | Select-Object -Unique | Where-Object { Keep 'log group' $_ })
+    $inv.OtherEnv = @($other | Select-Object -Unique)
 
     $inv.Notes = @($notes)
     $inv.CoreFailures = @($core)
@@ -243,6 +263,10 @@ function Write-InventorySummary {
     Line 'HTTP APIs' @($Inv.Apis | ForEach-Object { "$($_.Name) ($($_.Id))" })
     Line 'VPCs' $Inv.Vpcs
     Write-Host 'NOT touched:' -ForegroundColor Green
+    if (@($Inv.OtherEnv).Count) {
+        Write-Host ("  Other environment ('{0}'): {1} resources found and left alone, for example:" -f $script:Cfg.OtherEnvPattern, @($Inv.OtherEnv).Count)
+        @($Inv.OtherEnv | Select-Object -First 8) | ForEach-Object { Write-Host "    $_" }
+    }
     Write-Host ("  Route 53 zone: {0} other records stay" -f $Inv.DnsOtherRecordCount)
     Write-Host ("  Other Cognito user pools: {0}" -f $Inv.CognitoPoolsOther)
     if (@($Inv.CognitoPoolsNotTouched).Count) { Write-Host ("  Cognito pools named like ESG but not in the allow-list: {0}" -f (@($Inv.CognitoPoolsNotTouched) -join ', ')) -ForegroundColor Yellow }
@@ -254,4 +278,34 @@ function Write-InventorySummary {
         Write-Host 'Notes:' -ForegroundColor Yellow
         @($Inv.Notes) | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
     }
+}
+
+function Test-SharedDependencies {
+    # Does anything of the other environment use what the teardown deletes? Reads the environment variables of its Lambda
+    # functions and the definitions of its state machines (read only). IAM policies and event rules are not read.
+    param($Inv)
+    $c = $script:Cfg
+    $names = @()
+    $names += @($Inv.Buckets) + @($Inv.Tables) + @($Inv.GlueDatabases) + @($Inv.KnowledgeBaseIds) + @($Inv.VectorBuckets) + @($Inv.LambdaFunctions) + @($Inv.StateMachines)
+    $names += @($Inv.Apis | ForEach-Object { $_.Id }) + @($Inv.CognitoPools | ForEach-Object { $_.Id }) + @($Inv.Secrets | ForEach-Object { $_.Name })
+    $names = @($names | Where-Object { $_ -and ("$_".Length -ge 6) } | Select-Object -Unique)
+    $hits = New-Object System.Collections.ArrayList
+    function Scan($where, $text) {
+        foreach ($n in $names) {
+            if ($text -match ('(?<![A-Za-z0-9_-])' + [regex]::Escape($n) + '(?![A-Za-z0-9_-])')) { [void]$hits.Add("$where uses $n") }
+        }
+    }
+    foreach ($fn in @($Inv.OtherEnvLambdas)) {
+        $cfg = Invoke-Aws @('lambda', 'get-function-configuration', '--function-name', $fn)
+        if ($script:AwsError) { [void]$hits.Add("$fn : configuration could not be read ($($script:AwsError))"); continue }
+        if ($cfg.Environment -and $cfg.Environment.Variables) {
+            foreach ($p in $cfg.Environment.Variables.PSObject.Properties) { Scan "$fn (variable $($p.Name))" "$($p.Value)" }
+        }
+    }
+    foreach ($arn in @($Inv.OtherEnvStateMachineArns)) {
+        $d = Invoke-Aws @('stepfunctions', 'describe-state-machine', '--state-machine-arn', $arn)
+        if ($script:AwsError) { [void]$hits.Add("$arn : definition could not be read ($($script:AwsError))"); continue }
+        Scan "state machine $($d.name)" "$($d.definition)"
+    }
+    return @($hits | Select-Object -Unique)
 }
