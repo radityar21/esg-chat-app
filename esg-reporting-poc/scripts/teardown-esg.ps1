@@ -28,7 +28,8 @@
   The secret esg/amplify-github-token (input for the Amplify stack) is kept unless -IncludeGithubToken is given.
 
 .PARAMETER Yes
-  Skips the YES prompts. For automated tests only; do not use it by hand.
+  Skips the YES prompts of the five phases (only together with -Execute; without it the script stays a dry run). Use it after the dry
+  run has been reviewed: the backup check, the ESG allow-list and the stop-on-failure behaviour stay in force.
 #>
 [CmdletBinding()]
 param(
