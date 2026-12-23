@@ -128,15 +128,41 @@ function Remove-IamRoleSteps {
 }
 
 function Wait-StackDeleted {
+    # $null when the stack is gone; otherwise the resources that could not be deleted, with the reason CloudFormation gives
     param([string]$Name)
     [void](Invoke-Aws @('cloudformation', 'wait', 'stack-delete-complete', '--stack-name', $Name))
-    if ($script:AwsError) {
-        $ev = Invoke-Aws @('cloudformation', 'describe-stack-events', '--stack-name', $Name, '--max-items', '40')
-        $bad = @(Get-List $ev 'StackEvents' | Where-Object { $_.ResourceStatus -like '*FAILED*' } | Select-Object -First 5 | ForEach-Object { "$($_.LogicalResourceId): $($_.ResourceStatusReason)" })
-        [void]$script:Failures.Add("stack $Name did not delete. " + ($bad -join ' | '))
-        return $false
+    if (-not $script:AwsError) { return $null }
+    $waitError = $script:AwsError
+    $res = Get-List (Invoke-Aws @('cloudformation', 'list-stack-resources', '--stack-name', $Name)) 'StackResourceSummaries'
+    $failed = @($res | Where-Object { $_.ResourceStatus -eq 'DELETE_FAILED' } | ForEach-Object { [pscustomobject]@{ Id = $_.LogicalResourceId; Type = $_.ResourceType; Reason = $_.ResourceStatusReason } })
+    return [pscustomobject]@{ Failed = $failed; WaitError = $waitError }
+}
+
+function Remove-StackWithRecovery {
+    # Deletes a stack and waits. A stack that is stuck only on Lambda permissions (API Gateway invoke permissions that are no longer in the
+    # function's policy) is retried with those resources retained: they disappear with the function. Anything else stops the script.
+    param([string]$Stack)
+    [void](Invoke-Step @('cloudformation', 'delete-stack', '--stack-name', $Stack))
+    Stop-OnFailure "delete $Stack"
+    if (-not $Execute) { return }
+    $fail = Wait-StackDeleted $Stack
+    if ($fail) {
+        $failed = @($fail.Failed)
+        Write-Host "   $Stack could not be deleted. CloudFormation says:" -ForegroundColor Yellow
+        foreach ($f in $failed) { Write-Host ("     {0} ({1}): {2}" -f $f.Id, $f.Type, $f.Reason) -ForegroundColor Yellow }
+        $onlyPermissions = ($failed.Count -gt 0) -and (@($failed | Where-Object { $_.Type -ne 'AWS::Lambda::Permission' }).Count -eq 0)
+        if ($onlyPermissions) {
+            Write-Host '   Only Lambda permissions are stuck. Retrying with them retained; they go away when the function is deleted.' -ForegroundColor Yellow
+            [void](Invoke-Step (@('cloudformation', 'delete-stack', '--stack-name', $Stack, '--retain-resources') + @($failed | ForEach-Object { $_.Id })))
+            Stop-OnFailure "retry $Stack"
+            $fail = Wait-StackDeleted $Stack
+        }
     }
-    return $true
+    if ($fail) {
+        $why = (@($fail.Failed) | ForEach-Object { "$($_.Id) ($($_.Type)): $($_.Reason)" }) -join ' | '
+        [void]$script:Failures.Add("stack $Stack did not delete. $why $($fail.WaitError)")
+    }
+    Stop-OnFailure "wait for $Stack"
 }
 
 # ---- preflight --------------------------------------------------------------------------------------------------------
@@ -210,9 +236,7 @@ foreach ($stack in $present) {
         foreach ($wg in $inv.AthenaWorkgroups) { [void](Invoke-Step @('athena', 'delete-work-group', '--work-group', $wg, '--recursive-delete-option')) }
         Stop-OnFailure 'Athena workgroup'
     }
-    [void](Invoke-Step @('cloudformation', 'delete-stack', '--stack-name', $stack))
-    Stop-OnFailure "delete $stack"
-    if ($Execute) { [void](Wait-StackDeleted $stack); Stop-OnFailure "wait for $stack" }
+    Remove-StackWithRecovery $stack
     if ($stack -eq 'EsgDatabaseStack') {
         # The stack keeps a final snapshot of the database; the data is synthetic and not needed
         $snapIds = @($inv.RdsSnapshots)
